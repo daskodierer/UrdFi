@@ -1,0 +1,330 @@
+# UrdFi — Plan
+
+> *From Old Norse **Urdarbrunnr** — the well at the base of Yggdrasil where waters from many distinct roots flow in and nourish the cosmos. A fitting name for a personal finance app where many sources (banks, cards, e-wallets, cash…) flow into a single, clear view of your money.*
+
+A web-based, installable, offline-first personal finance app — inspired by [Cashew](https://cashewapp.web.app/) — with first-class **multi-source** tracking and a native **Cover** (split-the-bill) feature with full settlement tracking.
+
+---
+
+## 1. Your locked-in choices
+
+These are the only strict parts of the plan. Everything else (library selection per concern, schema details, code structure, test approach) is left to the implementing agent's judgement.
+
+| Concern | Choice |
+|---|---|
+| Framework | **Next.js 16** (App Router) + **TypeScript** |
+| Package manager | **Bun** (workspaces, `bun install`, `bun run dev`, `bunx …`) |
+| Hosting | **Cloudflare Pages** |
+| Android packaging | **PWA + TWA** via **Bubblewrap** |
+| Data storage | **Local-only encrypted IndexedDB**; manual export/import; no backend, no account |
+| Lock / privacy | **PIN/passphrase app lock + encrypted-at-rest data**; biometric unlock via WebAuthn where supported |
+| UI vibe | **shadcn/ui + Tailwind CSS**; dark/light mode; custom accent color picker |
+| Period definition | **Calendar month** (1st – last day) |
+| Budgets v1 | **Total monthly cap** with progress + remaining-this-period |
+| Budgets v2 | **"Can I still spend X on Food for the rest of the month"** per-category analysis |
+| Sources | Type · live balance · per-source currency · credit limit (cards) · color + icon · notes · archive |
+| Currency | **Multi-currency**, auto-fetched rates, **offline-cached** |
+| Transfers | **Full transfers** with possible FX (deduct from A, add to B) |
+| Cover feature name | **"Cover" / "Cover Expense"** |
+| People | **Global contacts list + ad-hoc fallback** |
+| Split modes | **All four** (equal / amount / percent / shares); **default = equal, including me**; toggle available |
+| Settlement tracking | Link to a **real incoming transaction** in a chosen source; **per-person debt dashboard**; **7-day reminders (configurable per cover)** |
+| Cover + categories | Yes — cover is a layer on top of an ordinary transaction (category, source, date, notes, etc.) |
+| Cover + budget | Budget impact = **full amount I paid** by default; configurable per budget to "my share only" |
+| Transaction features | Notes · receipt photos (camera or file) · tags · search/filter · bulk edit/delete · auto-categorize-by-title |
+| Transaction types | Expense · income · transfer · refund · correction · upcoming · recurring/subscription |
+| Categories | **Flat list** with icon + color + name; **seeded with a default set on first run** |
+| Reports | **Calendar view primary** on home; pie (category), line (income vs expense), per-source balances to follow |
+| Backup / I/O | **JSON full export/import** · **CSV export/import** (with column mapping) · **auto-backup to a device folder** · **wipe-all** with confirmation |
+| PWA extras | **Installable** · **offline-first** · web app manifest (icons, theme, splash) |
+| Receipt scan / OCR | **Native UrdFi receipt scan + bill-split flow** that ports the existing HTML app's features; fallback `/tools/ocr` iframe with structured `postMessage` + share-details text import |
+| OCR AI model | Default **Gemini `gemini-3.1-flash-lite`**, stored as a single easily changed app setting/config value |
+| Theming | **Subtle well/Yggdrasil mark** + small line-drawing empty states; calm modern UI, not fantasy |
+| App name | **UrdFi** |
+
+---
+
+## 2. Non-goals for v1
+
+- No backend, no cloud sync, no telemetry
+- No multi-user / household sharing
+- No bank sync / open-banking
+- No investment tracking
+- No Android push notifications (in-app reminders only for v1)
+- No bundled secret OCR API key or hidden hosted OCR backend; AI receipt parsing is opt-in online via a user-configured provider/key unless a local-only OCR mode is added later
+
+---
+
+## 3. Build phases (goals — agent decides how)
+
+Each phase ends in something demoable. The agent picks the libraries, schema details, and code structure appropriate for the task at hand.
+
+### Phase 0 — Scaffold
+- Bun workspace at `E:\willi\werk\playground\urdFi/` with `apps/web`
+- Next.js 16 (App Router) + TypeScript
+- Pin supported runtime/tooling versions for Next.js 16 (Node 20.9+ and TypeScript 5.1+).
+- PWA shell (manifest, service worker, icons, offline page)
+- Deploy target configured for Cloudflare Pages, with a static-first build. Avoid API routes/server runtime features unless the deployment target moves to Cloudflare Workers/OpenNext.
+- Lint, format, strict TS
+
+### Phase 1 — Sources & Categories
+- CRUD for sources and categories
+- First-run wizard: pick primary currency, create the first source, seed a starter category set
+- Theming: dark/light, accent picker
+- Per-source balance auto-computed from transactions
+
+### Phase 2 — Transactions
+- Core types: expense, income, transfer, refund, correction (upcoming/recurring handled in Phase 5)
+- Notes, photos (camera + file), tags
+- Search, filters, bulk select / edit / delete
+- Auto-categorize by title (learned rules)
+
+### Phase 2.5 — Native Receipt Scan & Bill Split
+- Native UrdFi screen for the attached HTML app's feature set, not just an iframe:
+  - people/members from Global People plus ad-hoc names
+  - up to 5 receipt images per scan
+  - AI extraction of merchant, date/time, currency, subtotal, tax, service charge, receipt total, global discount, line items, quantities, and line-item discounts
+  - multi-receipt merge with receipt tags
+  - manual item edit/delete/custom item
+  - per-receipt total adjustment and global discount adjustment
+  - tax/service/fees proportionally allocated from item shares to final member totals
+  - equal toggle, weighted/share split, and fixed-cash split per item
+  - warnings for unassigned items or math deficits
+  - summary and detailed share text export
+- Persist normalized receipt scan data in IndexedDB:
+  - `ReceiptScan` / `ReceiptImage` / `ReceiptItem` / `ReceiptSplitAssignment`
+  - optional raw model response for debugging
+  - versioned parser output so future OCR changes can migrate safely
+- "Create transaction" creates one ordinary expense for the full paid total, then can create a Cover expense from the split results.
+- The user must select/confirm payer/source/category/date before saving; payer mapping determines which participant totals become debts owed back to me.
+- AI OCR is online-only in v1 and must not rely on a hardcoded public client key. Use a locally stored user provider/key, manual JSON paste, or fallback import.
+- Default OCR model is `gemini-3.1-flash-lite`; keep it in one config/app-setting location such as `receiptOcrModel`, validate it with the provider's available-models endpoint where practical, and allow changing it without touching receipt parsing/split logic.
+- API key UX should mirror the current HTML prototype:
+  - provide an empty, easily edited local-test variable/constant such as `DEFAULT_GEMINI_API_KEY = ""`
+  - if that value is empty and no key exists in local IndexedDB settings when the app/OCR flow is accessed, show a blocking modal prompting the user to paste a Gemini API key
+  - save the pasted key in local IndexedDB settings for future OCR requests
+  - expose key edit/clear controls in Settings
+  - exclude API keys from JSON/CSV exports and backups by default
+- Add focused unit tests for receipt parsing, split math, proportional fees, discounts, rounding, and text import before building Cover on top of it.
+
+### Phase 3 — Cover (the core novelty)
+- Global contacts (People) CRUD + ad-hoc names
+- CoverExpense, CoverParticipant, CoverSettlement data model
+- Create-from-transaction flow with all 4 split modes; "include me" toggle
+- Settlement flow that creates/links a real income transaction in a chosen source
+- `/cover` dashboard: per-person net debt, oldest unsettled, age-based reminder badges
+- Reminders configurable per cover (default 7 days)
+- "Send reminder" copies a friendly text to clipboard
+
+### Phase 4 — Budgets v1
+- Total monthly budget with progress and "remaining this period"
+- Stretch: per-source budget
+
+### Phase 5 — Recurring & Upcoming
+- Recurring rule engine (daily / weekly / monthly / yearly / custom cadence)
+- Generate occurrences on schedule
+- Upcoming view, mark paid
+- Subscription monthly-total card on home
+
+### Phase 6 — FX
+- Rate fetcher (free public API, no key)
+- IndexedDB cache with TTL
+- Offline fallback to last-known rate
+- Conversion in transfers and reports
+
+### Phase 7 — Reports & Calendar
+- Calendar grid as the home view (default landing)
+- Pie (category), line (income vs expense), per-source balances
+- Date range picker
+
+### Phase 8 — Lock & Privacy
+- PIN/passphrase setup, lock screen, idle re-lock
+- Encrypted-at-rest IndexedDB payloads using WebCrypto
+- Derive an encryption key from the PIN/passphrase with a per-install salt and documented KDF parameters
+- Use authenticated encryption for sensitive records (for example AES-GCM); store only ciphertext, IVs, salt, key-check metadata, and non-sensitive schema/version metadata
+- Biometric unlock via WebAuthn where supported, but PIN/passphrase remains the recovery path
+- PIN/biometric gate covers all data screens; locked state clears decrypted app data from memory where practical
+- Document recovery tradeoff clearly: forgotten PIN/passphrase means encrypted data cannot be recovered except from an export/backup the user can decrypt
+
+### Phase 9 — Backup / I-O
+- JSON full export with version field
+- Encrypted JSON backup option using the user's passphrase, plus explicit plaintext export only after unlock and confirmation
+- JSON import (round-trip safe)
+- CSV export
+- CSV import with column-mapping UI
+- Auto-backup to a device folder (Android: Documents; web: File System Access API)
+- Wipe-all with typed confirmation
+
+### Phase 10 — Budgets v2
+- "Can I still spend X on Food for the rest of the month" per-category analysis
+- Soft guidance (not a hard cap): pace based on past N days, days remaining in calendar month, remaining allowance
+- Visualization: daily spend line + dashed pace target + highlighted remaining
+
+### Phase 11 — Android TWA
+- Bubblewrap project generated from the deployed PWA
+- Digital Asset Links validated against the hosted site
+- 192/512/maskable icons
+- Signed AAB
+
+### Phase 12 — Polish & tests
+- Unit tests for: cover math, budget remaining, FX conversion, recurring generation
+- E2E happy path: add transaction → cover → settle
+- A11y pass, keyboard navigation, focus rings
+- Empty states, loading states, error states
+
+---
+
+## 4. Route / screen map (illustrative — agent may adjust)
+
+| Route | Purpose |
+|---|---|
+| `/` | Home: calendar view + this-month summary (income / expense / net). Quick-add FAB. |
+| `/transactions` | Filterable, searchable list. Bulk select. |
+| `/transactions/new` | Add transaction. Tabs: Expense / Income / Transfer / Refund / Correction. "Cover" toggle. |
+| `/transactions/scan` | Native receipt scan + item/member split flow; saves as an expense and optional Cover. |
+| `/transactions/[id]` | Edit. |
+| `/sources` | Card list of all sources with live balance. |
+| `/sources/new`, `/sources/[id]` | CRUD. |
+| `/categories` | CRUD with icon + color picker. |
+| `/people` | Global contacts (Cover feature). |
+| `/cover` | Cover dashboard: per-person net debt, reminders. |
+| `/cover/[id]` | Detail with participants, settlement history. |
+| `/budgets` | List. v1: total monthly. v2: per-category remaining analysis. |
+| `/budgets/[id]` | Detail with progress + history. |
+| `/recurring` | Recurring rules + upcoming occurrences. |
+| `/reports` | Charts: calendar (default), pie, line, per-source balances. |
+| `/settings` | Theme, accent, primary currency, PIN/biometric, export, import, wipe, about. |
+| `/tools/ocr` | Fallback iframe hosting the existing HTML OCR app. |
+
+Mobile: bottom nav (Home · Transactions · Cover · Budgets · More). Desktop: side nav.
+
+---
+
+## 5. Receipt scan / OCR integration
+
+### Native-first target
+
+The attached HTML app should be treated as a prototype/spec for a native UrdFi feature, not only as an external tool. Port its extraction, review, split, discount, proportional fee, warning, summary, and detailed-share-export behavior into TypeScript modules and React components.
+
+Recommended native modules:
+
+- `lib/receipts/schema.ts`: normalized scan/item/assignment types
+- `lib/receipts/ocr-config.ts`: provider/key/model settings; default model `gemini-3.1-flash-lite`; empty `DEFAULT_GEMINI_API_KEY` local-test variable
+- `lib/receipts/parser.ts`: model output validation and normalization
+- `lib/receipts/split-math.ts`: deterministic split/discount/tax math
+- `lib/receipts/share-text.ts`: export + import of summary/details text
+- `lib/receipts/create-transaction.ts`: maps scan output to transaction + optional Cover
+
+The native flow should output a structured payload like:
+
+```ts
+type ReceiptScanResult = {
+  currency: string;
+  merchant?: string;
+  date?: string;
+  time?: string;
+  totalPaid: number;
+  subtotal?: number;
+  tax?: number;
+  serviceCharge?: number;
+  globalDiscount?: number;
+  receipts: Array<{
+    tag: string;
+    merchant: string;
+    date?: string;
+    time?: string;
+    grandTotal: number;
+  }>;
+  items: Array<{
+    id: string;
+    receiptTag?: string;
+    name: string;
+    quantity: number;
+    grossLineTotal: number;
+    lineDiscount: number;
+    assignments: Array<{
+      personName: string;
+      mode: "equal" | "share" | "fixed";
+      value: number;
+      finalShare: number;
+    }>;
+  }>;
+  memberTotals: Array<{ personName: string; totalDue: number }>;
+  rawTextExport?: string;
+};
+```
+
+When saved into UrdFi:
+
+- create the expense transaction for `totalPaid`
+- attach receipt items/photos to that transaction
+- optionally create a Cover expense from `memberTotals`
+- exclude the payer's own share from "owed back to me"
+- store the detailed share text in notes for auditability
+
+### Fallback iframe contract
+
+If the HTML app is hosted at `apps/web/public/ocr/index.html`, `/tools/ocr` may iframe it. The iframe must communicate through `postMessage`; the parent should avoid scraping iframe DOM/localStorage except as a last-resort debug tool.
+
+The current prototype loads Tailwind, Lucide, Google Fonts, and the AI model over the network. For the fallback iframe, either vendor those static assets into the app or clearly mark the OCR tool as online-only. Camera and clipboard permissions should be granted explicitly by the parent iframe attributes.
+
+Preferred message:
+
+```js
+window.parent.postMessage({
+  type: "urdfi:receipt-scan-result",
+  version: 1,
+  payload: receiptScanResult
+}, window.location.origin);
+```
+
+Text fallback message:
+
+```js
+window.parent.postMessage({
+  type: "urdfi:share-details-text",
+  version: 1,
+  text: copiedDetailedBillText
+}, window.location.origin);
+```
+
+The parent must validate `event.origin`, validate the payload shape, then offer "Create transaction" and "Create Cover" actions.
+
+### Share-details text import
+
+UrdFi should also provide a paste/import box for the detailed bill text. This covers the case where the OCR page can only copy text to the clipboard.
+
+Parser requirements:
+
+- Accept both summary and detailed export formats.
+- Extract header/merchant/date when possible, but do not require them.
+- Extract member names and `Total due` lines as the source of truth.
+- Extract `Total Paid`, `Subtotal`, and `Discount` when present.
+- Parse currency-formatted amounts robustly (`IDR 12,345`, `Rp 12.345`, `$12.34`, negative discounts).
+- Ask the user to confirm payer/me/source/category/date before creating the transaction.
+- Store the original pasted text in transaction notes.
+
+---
+
+## 6. Theming notes
+
+- **Logo**: a circular well with three roots flowing in (one shaped like a card, one like a phone, one like a coin — abstracted). Two-tone (primary accent + neutral).
+- **Empty states**: small line drawings (a well, a leaf, a coin). Calm, not fantasy.
+- **Accent**: user-pickable. Default a deep teal/green (water/well vibe).
+- **Typography**: clean sans (e.g. Inter or similar system stack).
+
+---
+
+## 7. When you give the go-ahead
+
+1. Create the Bun workspace at `E:\willi\werk\playground\urdFi/`.
+2. Init Next.js 16 + TS strict.
+3. Add PWA shell (manifest, service worker, icons).
+4. Wire Cloudflare Pages deploy target.
+5. Build Sources & Categories + first-run wizard.
+
+Then pause for review before moving into Transactions.
+
+---
+
+*This plan intentionally leaves implementation tactics to the agent. Your choices/answers above are the only strict constraints.*

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="UrdFi">
+  <rect width="512" height="512" fill="#0f766e"/>
+  <circle cx="256" cy="272" r="132" fill="#f8fafc"/>
+  <ellipse cx="256" cy="252" rx="112" ry="46" fill="none" stroke="#134e4a" stroke-width="30"/>
+  <path d="M142 220c-45-22-72-58-72-106M256 136V62M370 220c45-22 72-58 72-106" fill="none" stroke="#ccfbf1" stroke-linecap="round" stroke-width="30"/>
+  <path d="M256 276c-42 39-63 84-63 136M256 276c42 39 63 84 63 136M256 276v145" fill="none" stroke="#134e4a" stroke-linecap="round" stroke-width="24"/>
+</svg>
+
