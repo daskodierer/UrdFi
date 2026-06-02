@@ -294,6 +294,17 @@ export default function HomePage() {
           </section>
         </div>
       </section>
+
+      <Button
+        aria-label="Add transaction"
+        asChild
+        className="fixed bottom-20 right-4 z-30 h-12 w-12 rounded-full p-0 shadow-lg lg:bottom-6 lg:right-6"
+        size="icon"
+      >
+        <Link href="/transactions">
+          <Plus aria-hidden="true" className="h-5 w-5" />
+        </Link>
+      </Button>
     </div>
   );
 }

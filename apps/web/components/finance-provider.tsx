@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { hexToHslTriplet } from "@/lib/colors";
+import { normalizeRuleText } from "@/lib/finance/auto-categorize";
 import {
   DEFAULT_SETTINGS,
   createStarterCategories,
@@ -18,19 +19,25 @@ import {
 import {
   deleteCategoryRecord,
   deleteSourceRecord,
+  deleteTransactionRecord,
   loadFinanceSnapshot,
   saveCategories,
   saveCategory,
+  saveCategoryRule,
   saveSettings,
   saveSource,
+  saveTransaction,
 } from "@/lib/finance/indexed-db";
 import type {
   Category,
   CategoryInput,
+  CategoryRule,
   FinanceSettings,
   Source,
   SourceInput,
   Transaction,
+  TransactionInput,
+  TransactionPatch,
 } from "@/lib/finance/types";
 import { createId, nowIso } from "@/lib/id";
 
@@ -42,9 +49,20 @@ type FirstRunInput = {
 type FinanceContextValue = {
   addCategory: (input: CategoryInput) => Promise<void>;
   addSource: (input: SourceInput) => Promise<void>;
+  addTransaction: (
+    input: TransactionInput,
+    options?: { learnCategory?: boolean },
+  ) => Promise<void>;
   categories: Category[];
+  categoryRules: CategoryRule[];
+  bulkDeleteTransactions: (ids: string[]) => Promise<void>;
+  bulkUpdateTransactions: (
+    ids: string[],
+    patch: TransactionPatch,
+  ) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   deleteSource: (id: string) => Promise<void>;
+  deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
   isFirstRun: boolean;
   isLoading: boolean;
@@ -57,6 +75,11 @@ type FinanceContextValue = {
   updateCategory: (id: string, input: CategoryInput) => Promise<void>;
   updateSettings: (settings: Partial<FinanceSettings>) => Promise<void>;
   updateSource: (id: string, input: SourceInput) => Promise<void>;
+  updateTransaction: (
+    id: string,
+    input: TransactionInput,
+    options?: { learnCategory?: boolean },
+  ) => Promise<void>;
 };
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -78,6 +101,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [sources, setSources] = useState<Source[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,6 +115,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setSources(snapshot.sources);
       setCategories(snapshot.categories);
       setTransactions(snapshot.transactions);
+      setCategoryRules(snapshot.categoryRules);
     } catch {
       setError("Local storage is unavailable.");
     } finally {
@@ -212,6 +237,144 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     await deleteCategoryRecord(id);
   }, []);
 
+  const learnCategoryRule = useCallback(
+    async (title: string, categoryId: string) => {
+      const matchText = normalizeRuleText(title);
+
+      if (!matchText || !categoryId) {
+        return undefined;
+      }
+
+      const timestamp = nowIso();
+      const existing = categoryRules.find(
+        (rule) => normalizeRuleText(rule.matchText) === matchText,
+      );
+      const rule: CategoryRule = existing
+        ? {
+            ...existing,
+            categoryId,
+            useCount: existing.useCount + 1,
+            updatedAt: timestamp,
+          }
+        : {
+            categoryId,
+            createdAt: timestamp,
+            id: createId("rule"),
+            matchText,
+            updatedAt: timestamp,
+            useCount: 1,
+          };
+
+      setCategoryRules((current) => {
+        if (existing) {
+          return current.map((item) => (item.id === rule.id ? rule : item));
+        }
+
+        return [...current, rule];
+      });
+      await saveCategoryRule(rule);
+
+      return rule.id;
+    },
+    [categoryRules],
+  );
+
+  const addTransaction = useCallback(
+    async (
+      input: TransactionInput,
+      options: { learnCategory?: boolean } = {},
+    ) => {
+      const timestamp = nowIso();
+      const learnedRuleId =
+        options.learnCategory !== false && input.categoryId
+          ? await learnCategoryRule(input.title, input.categoryId)
+          : undefined;
+      const transaction: Transaction = {
+        ...input,
+        createdAt: timestamp,
+        id: createId("txn"),
+        learnedRuleId,
+        updatedAt: timestamp,
+      };
+
+      setTransactions((current) => [...current, transaction]);
+      await saveTransaction(transaction);
+    },
+    [learnCategoryRule],
+  );
+
+  const updateTransaction = useCallback(
+    async (
+      id: string,
+      input: TransactionInput,
+      options: { learnCategory?: boolean } = {},
+    ) => {
+      const existing = transactions.find((transaction) => transaction.id === id);
+
+      if (!existing) {
+        return;
+      }
+
+      const learnedRuleId =
+        options.learnCategory !== false && input.categoryId
+          ? await learnCategoryRule(input.title, input.categoryId)
+          : existing.learnedRuleId;
+      const next: Transaction = {
+        ...existing,
+        ...input,
+        learnedRuleId,
+        updatedAt: nowIso(),
+      };
+
+      setTransactions((current) =>
+        current.map((transaction) =>
+          transaction.id === id ? next : transaction,
+        ),
+      );
+      await saveTransaction(next);
+    },
+    [learnCategoryRule, transactions],
+  );
+
+  const deleteTransaction = useCallback(async (id: string) => {
+    setTransactions((current) =>
+      current.filter((transaction) => transaction.id !== id),
+    );
+    await deleteTransactionRecord(id);
+  }, []);
+
+  const bulkDeleteTransactions = useCallback(async (ids: string[]) => {
+    const selected = new Set(ids);
+
+    setTransactions((current) =>
+      current.filter((transaction) => !selected.has(transaction.id)),
+    );
+    await Promise.all(ids.map((id) => deleteTransactionRecord(id)));
+  }, []);
+
+  const bulkUpdateTransactions = useCallback(
+    async (ids: string[], patch: TransactionPatch) => {
+      const selected = new Set(ids);
+      const timestamp = nowIso();
+      const nextTransactions = transactions.map((transaction) =>
+        selected.has(transaction.id)
+          ? {
+              ...transaction,
+              ...patch,
+              updatedAt: timestamp,
+            }
+          : transaction,
+      );
+      const changed = nextTransactions.filter((transaction) =>
+        selected.has(transaction.id),
+      );
+
+      setTransactions(nextTransactions);
+      await Promise.all(changed.map((transaction) => saveTransaction(transaction)));
+    },
+    [transactions],
+  );
+
   const seedCategories = useCallback(async () => {
     const seeded = createStarterCategories();
     setCategories(seeded);
@@ -251,9 +414,14 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     () => ({
       addCategory,
       addSource,
+      addTransaction,
+      bulkDeleteTransactions,
+      bulkUpdateTransactions,
       categories,
+      categoryRules,
       deleteCategory,
       deleteSource,
+      deleteTransaction,
       error,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
@@ -266,13 +434,19 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       updateCategory,
       updateSettings,
       updateSource,
+      updateTransaction,
     }),
     [
       addCategory,
       addSource,
+      addTransaction,
+      bulkDeleteTransactions,
+      bulkUpdateTransactions,
       categories,
+      categoryRules,
       deleteCategory,
       deleteSource,
+      deleteTransaction,
       error,
       isLoading,
       refresh,
@@ -284,6 +458,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       updateCategory,
       updateSettings,
       updateSource,
+      updateTransaction,
     ],
   );
 

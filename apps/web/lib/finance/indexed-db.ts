@@ -4,17 +4,26 @@ import {
 } from "@/lib/finance/defaults";
 import type {
   Category,
+  CategoryRule,
   FinanceSettings,
   FinanceSnapshot,
   Source,
   Transaction,
 } from "@/lib/finance/types";
+import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const SETTINGS_KEY = "settings";
 
-type StoreName = "settings" | "sources" | "categories" | "transactions";
+type StoreName =
+  | "settings"
+  | "sources"
+  | "categories"
+  | "transactions"
+  | "categoryRules"
+  | "receiptScans"
+  | "receiptImages";
 type SettingsRecord = {
   key: typeof SETTINGS_KEY;
   value: FinanceSettings;
@@ -52,6 +61,18 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("transactions")) {
         db.createObjectStore("transactions", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("categoryRules")) {
+        db.createObjectStore("categoryRules", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("receiptScans")) {
+        db.createObjectStore("receiptScans", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("receiptImages")) {
+        db.createObjectStore("receiptImages", { keyPath: "id" });
       }
     });
 
@@ -127,6 +148,7 @@ async function readSettings() {
 export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
   if (!isBrowser()) {
     return {
+      categoryRules: [],
       categories: createStarterCategories(),
       settings: DEFAULT_SETTINGS,
       sources: [],
@@ -134,14 +156,17 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     };
   }
 
-  const [settings, sources, categories, transactions] = await Promise.all([
-    readSettings(),
-    getAll<Source>("sources"),
-    getAll<Category>("categories"),
-    getAll<Transaction>("transactions"),
-  ]);
+  const [settings, sources, categories, transactions, categoryRules] =
+    await Promise.all([
+      readSettings(),
+      getAll<Source>("sources"),
+      getAll<Category>("categories"),
+      getAll<Transaction>("transactions"),
+      getAll<CategoryRule>("categoryRules"),
+    ]);
 
   return {
+    categoryRules,
     categories,
     settings,
     sources,
@@ -174,4 +199,24 @@ export async function deleteCategoryRecord(id: string) {
 
 export async function saveCategories(categories: Category[]) {
   await Promise.all(categories.map((category) => saveCategory(category)));
+}
+
+export async function saveTransaction(transaction: Transaction) {
+  await put<Transaction>("transactions", transaction);
+}
+
+export async function deleteTransactionRecord(id: string) {
+  await remove("transactions", id);
+}
+
+export async function saveCategoryRule(rule: CategoryRule) {
+  await put<CategoryRule>("categoryRules", rule);
+}
+
+export async function saveReceiptScan(scan: ReceiptScan) {
+  await put<ReceiptScan>("receiptScans", scan);
+}
+
+export async function saveReceiptImages(images: ReceiptImage[]) {
+  await Promise.all(images.map((image) => put<ReceiptImage>("receiptImages", image)));
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, KeyRound, Moon, Paintbrush, Sun, Trash2 } from "lucide-react";
+import { useState } from "react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Badge } from "@/components/ui/badge";
@@ -17,8 +18,11 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ACCENT_SWATCHES } from "@/lib/colors";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
-import type { ThemeMode } from "@/lib/finance/types";
-import { DEFAULT_GEMINI_API_KEY } from "@/lib/receipts/ocr-config";
+import type { FinanceSettings, ThemeMode } from "@/lib/finance/types";
+import {
+  DEFAULT_GEMINI_API_KEY,
+  DEFAULT_RECEIPT_OCR_MODEL,
+} from "@/lib/receipts/ocr-config";
 import { cn } from "@/lib/utils";
 
 const THEME_OPTIONS: Array<{
@@ -30,6 +34,74 @@ const THEME_OPTIONS: Array<{
   { icon: Moon, label: "Dark", value: "dark" },
   { icon: Paintbrush, label: "System", value: "system" },
 ];
+
+function GeminiKeyControls({
+  savedKey,
+  updateSettings,
+}: {
+  savedKey: string;
+  updateSettings: (settings: Partial<FinanceSettings>) => Promise<void>;
+}) {
+  const [apiKeyDraft, setApiKeyDraft] = useState(savedKey);
+  const hasSavedKey = Boolean(savedKey.trim());
+  const hasDefaultKey = Boolean(DEFAULT_GEMINI_API_KEY.trim());
+
+  return (
+    <>
+      <div className="space-y-2">
+        <Label htmlFor="gemini-api-key">Gemini key</Label>
+        <div className="flex gap-2">
+          <Input
+            autoComplete="off"
+            id="gemini-api-key"
+            onChange={(event) => setApiKeyDraft(event.target.value)}
+            type="password"
+            value={apiKeyDraft}
+          />
+          <Button
+            disabled={apiKeyDraft.trim() === savedKey}
+            onClick={() =>
+              updateSettings({ receiptOcrApiKey: apiKeyDraft.trim() })
+            }
+            type="button"
+          >
+            <KeyRound aria-hidden="true" className="h-4 w-4" />
+            Save
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <KeyRound aria-hidden="true" className="h-4 w-4 text-primary" />
+          <div>
+            <p className="text-sm font-medium">Gemini key</p>
+            <p className="text-xs text-muted-foreground">
+              {hasSavedKey
+                ? "Saved locally"
+                : hasDefaultKey
+                  ? "Local test value set"
+                  : "No key saved"}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge>{hasSavedKey || hasDefaultKey ? "Ready" : "Missing"}</Badge>
+          <Button
+            disabled={!hasSavedKey}
+            onClick={() => updateSettings({ receiptOcrApiKey: "" })}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <Trash2 aria-hidden="true" className="h-4 w-4" />
+            Clear
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+}
 
 export default function SettingsPage() {
   const { settings, updateSettings } = useFinance();
@@ -139,27 +211,33 @@ export default function SettingsPage() {
           <CardContent className="space-y-5">
             <div className="space-y-2">
               <Label htmlFor="ocr-model">Model</Label>
-              <Input
-                id="ocr-model"
-                onChange={(event) =>
-                  updateSettings({ receiptOcrModel: event.target.value })
-                }
-                value={settings.receiptOcrModel}
-              />
+              <div className="flex gap-2">
+                <Input
+                  id="ocr-model"
+                  onChange={(event) =>
+                    updateSettings({ receiptOcrModel: event.target.value })
+                  }
+                  value={settings.receiptOcrModel}
+                />
+                <Button
+                  onClick={() =>
+                    updateSettings({
+                      receiptOcrModel: DEFAULT_RECEIPT_OCR_MODEL,
+                    })
+                  }
+                  type="button"
+                  variant="outline"
+                >
+                  Reset
+                </Button>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <div className="flex items-center gap-3">
-                <KeyRound aria-hidden="true" className="h-4 w-4 text-primary" />
-                <div>
-                  <p className="text-sm font-medium">Gemini key</p>
-                  <p className="text-xs text-muted-foreground">
-                    {DEFAULT_GEMINI_API_KEY ? "Local test value set" : "No bundled key"}
-                  </p>
-                </div>
-              </div>
-              <Badge>Phase 2.5</Badge>
-            </div>
+            <GeminiKeyControls
+              key={settings.receiptOcrApiKey}
+              savedKey={settings.receiptOcrApiKey}
+              updateSettings={updateSettings}
+            />
           </CardContent>
         </Card>
 
@@ -179,4 +257,3 @@ export default function SettingsPage() {
     </div>
   );
 }
-

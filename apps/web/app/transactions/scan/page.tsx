@@ -1,0 +1,1035 @@
+"use client";
+
+import Link from "next/link";
+import {
+  Camera,
+  ClipboardPaste,
+  FileJson,
+  KeyRound,
+  Loader2,
+  Plus,
+  ReceiptText,
+  Save,
+  ScanText,
+  Trash2,
+  Wand2,
+  X,
+} from "lucide-react";
+import { FormEvent, useMemo, useState } from "react";
+
+import { useFinance } from "@/components/finance-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { formatMoney } from "@/lib/currency";
+import {
+  saveReceiptImages,
+  saveReceiptScan,
+} from "@/lib/finance/indexed-db";
+import type { TransactionPhoto } from "@/lib/finance/types";
+import { createId, nowIso } from "@/lib/id";
+import {
+  RECEIPT_PARSER_VERSION,
+  normalizeModelReceiptOutput,
+} from "@/lib/receipts/parser";
+import { createTransactionFromReceipt } from "@/lib/receipts/create-transaction";
+import {
+  DEFAULT_GEMINI_API_KEY,
+  DEFAULT_RECEIPT_OCR_MODEL,
+  extractReceiptWithGemini,
+  validateReceiptOcrModel,
+} from "@/lib/receipts/ocr-config";
+import { computeReceiptSplit } from "@/lib/receipts/split-math";
+import type {
+  ReceiptImage,
+  ReceiptItem,
+  ReceiptScanResult,
+  ReceiptSplitAssignment,
+  ReceiptSplitMode,
+} from "@/lib/receipts/schema";
+import { parseShareDetailsText } from "@/lib/receipts/share-text";
+
+const MAX_RECEIPT_IMAGES = 5;
+
+const SPLIT_MODE_OPTIONS: Array<{ label: string; value: ReceiptSplitMode }> = [
+  { label: "Equal", value: "equal" },
+  { label: "Shares", value: "share" },
+  { label: "Fixed", value: "fixed" },
+];
+
+type SelectedReceiptImage = Omit<ReceiptImage, "scanId">;
+
+function todayInputValue() {
+  const date = new Date();
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+
+  return date.toISOString().slice(0, 10);
+}
+
+function parseNumber(value: string) {
+  const parsed = Number(value.replace(/,/g, ""));
+
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function splitMemberNames(value: string) {
+  return value
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+function getScanMemberNames(scan: ReceiptScanResult) {
+  const names = new Set<string>();
+
+  for (const member of scan.memberTotals) {
+    if (member.personName.trim()) {
+      names.add(member.personName.trim());
+    }
+  }
+
+  for (const item of scan.items) {
+    for (const assignment of item.assignments) {
+      if (assignment.personName.trim()) {
+        names.add(assignment.personName.trim());
+      }
+    }
+  }
+
+  return Array.from(names);
+}
+
+function fileToReceiptImage(file: File) {
+  return new Promise<SelectedReceiptImage>((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.addEventListener("load", () => {
+      resolve({
+        createdAt: nowIso(),
+        dataUrl: String(reader.result),
+        id: createId("img"),
+        mimeType: file.type || "image/jpeg",
+        name: file.name,
+        size: file.size,
+      });
+    });
+    reader.addEventListener("error", () => reject(reader.error));
+    reader.readAsDataURL(file);
+  });
+}
+
+function imagesToTransactionPhotos(
+  images: SelectedReceiptImage[],
+): TransactionPhoto[] {
+  return images.map((image) => ({
+    createdAt: image.createdAt,
+    dataUrl: image.dataUrl,
+    id: image.id,
+    mimeType: image.mimeType,
+    name: image.name,
+    size: image.size,
+  }));
+}
+
+function recomputeScanWithItems(
+  scan: ReceiptScanResult,
+  items: ReceiptItem[],
+) {
+  return {
+    ...computeReceiptSplit({
+      currency: scan.currency,
+      date: scan.date,
+      fees: scan.fees,
+      globalDiscount: scan.globalDiscount,
+      items,
+      merchant: scan.merchant,
+      receipts: scan.receipts,
+      serviceCharge: scan.serviceCharge,
+      subtotal: scan.subtotal,
+      tax: scan.tax,
+      time: scan.time,
+    }),
+    rawTextExport: scan.rawTextExport,
+  };
+}
+
+function createAssignment(personName = "Me"): ReceiptSplitAssignment {
+  return {
+    finalShare: 0,
+    mode: "equal",
+    personName,
+    value: 1,
+  };
+}
+
+export default function ReceiptScanPage() {
+  const {
+    addTransaction,
+    categories,
+    isLoading,
+    settings,
+    sources,
+    updateSettings,
+  } = useFinance();
+  const activeSources = sources.filter((source) => !source.archived);
+  const activeCategories = categories.filter((category) => !category.archived);
+  const [textImport, setTextImport] = useState("");
+  const [jsonImport, setJsonImport] = useState("");
+  const [images, setImages] = useState<SelectedReceiptImage[]>([]);
+  const [memberDraft, setMemberDraft] = useState("Me");
+  const [scan, setScan] = useState<ReceiptScanResult | null>(null);
+  const [rawModelResponse, setRawModelResponse] = useState<unknown>(undefined);
+  const [sourceId, setSourceId] = useState(activeSources[0]?.id ?? "");
+  const [categoryId, setCategoryId] = useState("");
+  const [date, setDate] = useState(todayInputValue());
+  const [status, setStatus] = useState<string | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState(
+    settings.receiptOcrApiKey || DEFAULT_GEMINI_API_KEY,
+  );
+  const [showKeyPrompt, setShowKeyPrompt] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [isValidatingModel, setIsValidatingModel] = useState(false);
+
+  const configuredApiKey =
+    settings.receiptOcrApiKey.trim() || DEFAULT_GEMINI_API_KEY.trim();
+  const keyPromptOpen = showKeyPrompt || (!isLoading && !configuredApiKey);
+  const effectiveSourceId = sourceId || activeSources[0]?.id || "";
+  const selectedSource = sources.find((source) => source.id === effectiveSourceId);
+  const canSave = Boolean(scan && effectiveSourceId && date);
+  const warnings = scan?.warnings ?? [];
+  const memberTotal = useMemo(
+    () =>
+      scan?.memberTotals.reduce((total, member) => total + member.totalDue, 0) ??
+      0,
+    [scan],
+  );
+  const memberNames = useMemo(
+    () => splitMemberNames(memberDraft),
+    [memberDraft],
+  );
+
+  function applyScan(nextScan: ReceiptScanResult, rawResponse?: unknown) {
+    const names = getScanMemberNames(nextScan);
+
+    setScan(nextScan);
+    setMemberDraft(names.length > 0 ? names.join(", ") : "Me");
+    setRawModelResponse(rawResponse);
+  }
+
+  function importShareText() {
+    if (!textImport.trim()) {
+      return;
+    }
+
+    applyScan(parseShareDetailsText(textImport));
+    setStatus("Imported share text.");
+  }
+
+  function importJson() {
+    if (!jsonImport.trim()) {
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(jsonImport) as unknown;
+
+      applyScan(normalizeModelReceiptOutput(parsed), parsed);
+      setStatus("Imported model JSON.");
+    } catch {
+      setStatus("JSON could not be parsed.");
+    }
+  }
+
+  async function addImages(files: FileList | null) {
+    if (!files?.length) {
+      return;
+    }
+
+    const availableSlots = MAX_RECEIPT_IMAGES - images.length;
+    const selectedFiles = Array.from(files).slice(0, availableSlots);
+
+    if (selectedFiles.length < files.length) {
+      setStatus("Only five receipt images can be attached.");
+    }
+
+    const nextImages = await Promise.all(selectedFiles.map(fileToReceiptImage));
+
+    setImages((current) => [...current, ...nextImages]);
+  }
+
+  function removeImage(imageId: string) {
+    setImages((current) => current.filter((image) => image.id !== imageId));
+  }
+
+  async function saveApiKey() {
+    const nextKey = apiKeyDraft.trim();
+
+    if (!nextKey) {
+      return;
+    }
+
+    await updateSettings({ receiptOcrApiKey: nextKey });
+    setShowKeyPrompt(false);
+    setStatus("Gemini key saved.");
+  }
+
+  async function validateModel() {
+    if (!configuredApiKey) {
+      setShowKeyPrompt(true);
+      return;
+    }
+
+    setIsValidatingModel(true);
+    setStatus("Checking model.");
+
+    try {
+      const modelExists = await validateReceiptOcrModel({
+        apiKey: configuredApiKey,
+        model: settings.receiptOcrModel || DEFAULT_RECEIPT_OCR_MODEL,
+      });
+
+      setStatus(modelExists ? "Model is available." : "Model was not found.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Model check failed.");
+    } finally {
+      setIsValidatingModel(false);
+    }
+  }
+
+  async function runOcr() {
+    if (!configuredApiKey) {
+      setShowKeyPrompt(true);
+      return;
+    }
+
+    if (!images.length) {
+      setStatus("Attach a receipt image first.");
+      return;
+    }
+
+    setIsExtracting(true);
+    setStatus("Parsing receipt.");
+
+    try {
+      const result = await extractReceiptWithGemini({
+        apiKey: configuredApiKey,
+        images,
+        model: settings.receiptOcrModel || DEFAULT_RECEIPT_OCR_MODEL,
+      });
+
+      applyScan(result.scan, result.rawModelResponse);
+      setStatus("Receipt parsed.");
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Receipt parsing failed.",
+      );
+    } finally {
+      setIsExtracting(false);
+    }
+  }
+
+  function updateItem(itemId: string, patch: Partial<ReceiptItem>) {
+    if (!scan) {
+      return;
+    }
+
+    const nextItems = scan.items.map((item) =>
+      item.id === itemId ? { ...item, ...patch } : item,
+    );
+
+    setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function updateAssignment(
+    itemId: string,
+    assignmentIndex: number,
+    patch: Partial<ReceiptSplitAssignment>,
+  ) {
+    if (!scan) {
+      return;
+    }
+
+    const nextItems = scan.items.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            assignments: item.assignments.map((assignment, index) =>
+              index === assignmentIndex
+                ? { ...assignment, ...patch }
+                : assignment,
+            ),
+          }
+        : item,
+    );
+
+    setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function addAssignment(itemId: string) {
+    if (!scan) {
+      return;
+    }
+
+    const nextPerson = memberNames[0] ?? "Me";
+    const nextItems = scan.items.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            assignments: [...item.assignments, createAssignment(nextPerson)],
+          }
+        : item,
+    );
+
+    setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function removeAssignment(itemId: string, assignmentIndex: number) {
+    if (!scan) {
+      return;
+    }
+
+    const nextItems = scan.items.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            assignments: item.assignments.filter(
+              (_assignment, index) => index !== assignmentIndex,
+            ),
+          }
+        : item,
+    );
+
+    setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function splitItemEqually(itemId: string) {
+    if (!scan) {
+      return;
+    }
+
+    const names = memberNames.length > 0 ? memberNames : ["Me"];
+    const nextItems = scan.items.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            assignments: names.map(createAssignment),
+          }
+        : item,
+    );
+
+    setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function addCustomItem() {
+    if (!scan) {
+      return;
+    }
+
+    const nextItem: ReceiptItem = {
+      assignments: [createAssignment(memberNames[0] ?? "Me")],
+      grossLineTotal: 0,
+      id: createId("item"),
+      lineDiscount: 0,
+      name: "Custom item",
+      quantity: 1,
+    };
+
+    setScan(recomputeScanWithItems(scan, [...scan.items, nextItem]));
+  }
+
+  function deleteItem(itemId: string) {
+    if (!scan) {
+      return;
+    }
+
+    setScan(
+      recomputeScanWithItems(
+        scan,
+        scan.items.filter((item) => item.id !== itemId),
+      ),
+    );
+  }
+
+  async function onSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!scan || !canSave) {
+      return;
+    }
+
+    const timestamp = nowIso();
+    const scanId = createId("scan");
+    const receiptImages: ReceiptImage[] = images.map((image) => ({
+      ...image,
+      scanId,
+    }));
+
+    await Promise.all([
+      saveReceiptScan({
+        createdAt: timestamp,
+        id: scanId,
+        parserVersion: RECEIPT_PARSER_VERSION,
+        rawModelResponse,
+        result: scan,
+        updatedAt: timestamp,
+      }),
+      saveReceiptImages(receiptImages),
+    ]);
+    await addTransaction(
+      createTransactionFromReceipt({
+        categoryId: categoryId || undefined,
+        date,
+        photos: imagesToTransactionPhotos(images),
+        scan,
+        sourceId: effectiveSourceId,
+      }),
+      { learnCategory: false },
+    );
+    setStatus("Transaction created.");
+  }
+
+  return (
+    <div className="space-y-6">
+      {keyPromptOpen ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-background/80 p-4 backdrop-blur-sm">
+          <Card className="w-full max-w-md">
+            <CardHeader>
+              <CardTitle>Gemini key required</CardTitle>
+              <CardDescription>
+                Receipt OCR needs a local Gemini API key.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="scan-gemini-key">Gemini key</Label>
+                <Input
+                  autoComplete="off"
+                  id="scan-gemini-key"
+                  onChange={(event) => setApiKeyDraft(event.target.value)}
+                  type="password"
+                  value={apiKeyDraft}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={!apiKeyDraft.trim()}
+                  onClick={saveApiKey}
+                  type="button"
+                >
+                  <KeyRound aria-hidden="true" className="h-4 w-4" />
+                  Save key
+                </Button>
+                <Button asChild type="button" variant="outline">
+                  <Link href="/settings">Settings</Link>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      ) : null}
+
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <ScanText aria-hidden="true" className="h-7 w-7 text-primary" />
+          <div>
+            <h1 className="text-3xl font-semibold">Receipt scan</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              OCR, text import, and split review.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={isValidatingModel || !configuredApiKey}
+            onClick={validateModel}
+            type="button"
+            variant="outline"
+          >
+            {isValidatingModel ? (
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+            ) : (
+              <KeyRound aria-hidden="true" className="h-4 w-4" />
+            )}
+            Check model
+          </Button>
+          <Button asChild variant="outline">
+            <Link href="/tools/ocr">
+              <ReceiptText aria-hidden="true" className="h-4 w-4" />
+              OCR tool
+            </Link>
+          </Button>
+        </div>
+      </div>
+
+      {status ? <Badge>{status}</Badge> : null}
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <section className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Receipt images</CardTitle>
+              <CardDescription>
+                Attach up to five receipt photos for native OCR.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="outline">
+                  <label htmlFor="receipt-images">
+                    <Camera aria-hidden="true" className="h-4 w-4" />
+                    Add images
+                  </label>
+                </Button>
+                <input
+                  accept="image/*"
+                  capture="environment"
+                  className="sr-only"
+                  id="receipt-images"
+                  multiple
+                  onChange={(event) => addImages(event.target.files)}
+                  type="file"
+                />
+                <Button
+                  disabled={isExtracting || images.length === 0}
+                  onClick={runOcr}
+                  type="button"
+                >
+                  {isExtracting ? (
+                    <Loader2
+                      aria-hidden="true"
+                      className="h-4 w-4 animate-spin"
+                    />
+                  ) : (
+                    <Wand2 aria-hidden="true" className="h-4 w-4" />
+                  )}
+                  Parse receipt
+                </Button>
+              </div>
+
+              {images.length > 0 ? (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {images.map((image) => (
+                    <div
+                      className="group relative overflow-hidden rounded-md border"
+                      key={image.id}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        alt=""
+                        className="aspect-square w-full object-cover"
+                        src={image.dataUrl}
+                      />
+                      <button
+                        aria-label={`Remove ${image.name}`}
+                        className="focus-ring absolute right-1 top-1 rounded-md bg-background/90 p-1 text-foreground opacity-90"
+                        onClick={() => removeImage(image.id)}
+                        type="button"
+                      >
+                        <X aria-hidden="true" className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No receipt images attached.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Share text import</CardTitle>
+              <CardDescription>
+                Paste the detailed bill text with member total due lines.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Textarea
+                className="min-h-56"
+                onChange={(event) => setTextImport(event.target.value)}
+                placeholder={
+                  "Warung Sari\nTotal Paid: Rp 110.000\nAlice - Total due: Rp 55.000\nMe - Total due: Rp 55.000"
+                }
+                value={textImport}
+              />
+              <Button
+                disabled={!textImport.trim()}
+                onClick={importShareText}
+                type="button"
+              >
+                <ClipboardPaste aria-hidden="true" className="h-4 w-4" />
+                Import text
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Manual JSON import</CardTitle>
+              <CardDescription>
+                Paste model output for normalization and split math.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Textarea
+                className="min-h-40 font-mono text-xs"
+                onChange={(event) => setJsonImport(event.target.value)}
+                placeholder='{"currency":"USD","merchant":"Cafe","items":[]}'
+                value={jsonImport}
+              />
+              <Button
+                disabled={!jsonImport.trim()}
+                onClick={importJson}
+                type="button"
+                variant="outline"
+              >
+                <FileJson aria-hidden="true" className="h-4 w-4" />
+                Import JSON
+              </Button>
+            </CardContent>
+          </Card>
+
+          {scan ? (
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle>Items</CardTitle>
+                    <CardDescription>
+                      Edit item totals and split assignments.
+                    </CardDescription>
+                  </div>
+                  <Button onClick={addCustomItem} size="sm" type="button">
+                    <Plus aria-hidden="true" className="h-4 w-4" />
+                    Add item
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="scan-members">Members</Label>
+                  <Input
+                    id="scan-members"
+                    onChange={(event) => setMemberDraft(event.target.value)}
+                    placeholder="Me, Alice, Ben"
+                    value={memberDraft}
+                  />
+                </div>
+
+                {scan.items.length > 0 ? (
+                  <div className="space-y-4">
+                    {scan.items.map((item) => (
+                      <div className="space-y-3 rounded-md border p-3" key={item.id}>
+                        <div className="grid gap-3 md:grid-cols-[1fr_120px_120px_120px_auto]">
+                          <div className="space-y-2">
+                            <Label htmlFor={`${item.id}-name`}>Item</Label>
+                            <Input
+                              id={`${item.id}-name`}
+                              onChange={(event) =>
+                                updateItem(item.id, {
+                                  name: event.target.value,
+                                })
+                              }
+                              value={item.name}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor={`${item.id}-tag`}>Receipt</Label>
+                            <Input
+                              id={`${item.id}-tag`}
+                              onChange={(event) =>
+                                updateItem(item.id, {
+                                  receiptTag: event.target.value || undefined,
+                                })
+                              }
+                              value={item.receiptTag ?? ""}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor={`${item.id}-gross`}>Gross</Label>
+                            <Input
+                              id={`${item.id}-gross`}
+                              inputMode="decimal"
+                              onChange={(event) =>
+                                updateItem(item.id, {
+                                  grossLineTotal: parseNumber(event.target.value),
+                                })
+                              }
+                              value={String(item.grossLineTotal)}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor={`${item.id}-discount`}>Discount</Label>
+                            <Input
+                              id={`${item.id}-discount`}
+                              inputMode="decimal"
+                              onChange={(event) =>
+                                updateItem(item.id, {
+                                  lineDiscount: parseNumber(event.target.value),
+                                })
+                              }
+                              value={String(item.lineDiscount)}
+                            />
+                          </div>
+                          <div className="flex items-end gap-2">
+                            <Button
+                              onClick={() => splitItemEqually(item.id)}
+                              type="button"
+                              variant="outline"
+                            >
+                              Equal
+                            </Button>
+                            <Button
+                              aria-label={`Delete ${item.name}`}
+                              onClick={() => deleteItem(item.id)}
+                              size="icon"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <Trash2 aria-hidden="true" className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {item.assignments.map((assignment, index) => (
+                            <div
+                              className="grid gap-2 md:grid-cols-[1fr_130px_120px_auto]"
+                              key={`${item.id}-${assignment.personName}-${index}`}
+                            >
+                              <Input
+                                aria-label="Person"
+                                onChange={(event) =>
+                                  updateAssignment(item.id, index, {
+                                    personName: event.target.value,
+                                  })
+                                }
+                                value={assignment.personName}
+                              />
+                              <Select
+                                aria-label="Split mode"
+                                onChange={(event) =>
+                                  updateAssignment(item.id, index, {
+                                    mode: event.target.value as ReceiptSplitMode,
+                                  })
+                                }
+                                value={assignment.mode}
+                              >
+                                {SPLIT_MODE_OPTIONS.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </Select>
+                              <Input
+                                aria-label="Split value"
+                                inputMode="decimal"
+                                onChange={(event) =>
+                                  updateAssignment(item.id, index, {
+                                    value: parseNumber(event.target.value),
+                                  })
+                                }
+                                value={String(assignment.value)}
+                              />
+                              <Button
+                                aria-label={`Remove ${assignment.personName}`}
+                                onClick={() => removeAssignment(item.id, index)}
+                                size="icon"
+                                type="button"
+                                variant="ghost"
+                              >
+                                <X aria-hidden="true" className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          ))}
+                          <Button
+                            onClick={() => addAssignment(item.id)}
+                            size="sm"
+                            type="button"
+                            variant="outline"
+                          >
+                            <Plus aria-hidden="true" className="h-4 w-4" />
+                            Add split
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    No line items in this import.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
+        </section>
+
+        <form className="space-y-4" onSubmit={onSave}>
+          <Card>
+            <CardHeader>
+              <CardTitle>Create transaction</CardTitle>
+              <CardDescription>
+                Confirm source, category, and date before saving.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+                <div className="space-y-2">
+                  <Label htmlFor="scan-source">Source</Label>
+                  <Select
+                    id="scan-source"
+                    onChange={(event) => setSourceId(event.target.value)}
+                    value={effectiveSourceId}
+                  >
+                    <option value="">Select source</option>
+                    {activeSources.map((source) => (
+                      <option key={source.id} value={source.id}>
+                        {source.name} ({source.currency})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="scan-category">Category</Label>
+                  <Select
+                    id="scan-category"
+                    onChange={(event) => setCategoryId(event.target.value)}
+                    value={categoryId}
+                  >
+                    <option value="">No category</option>
+                    {activeCategories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="scan-date">Date</Label>
+                  <Input
+                    id="scan-date"
+                    onChange={(event) => setDate(event.target.value)}
+                    type="date"
+                    value={date}
+                  />
+                </div>
+              </div>
+
+              <Button disabled={!canSave} type="submit">
+                <Save aria-hidden="true" className="h-4 w-4" />
+                Create expense
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Review</CardTitle>
+              <CardDescription>
+                Parsed receipt and member totals.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {scan ? (
+                <>
+                  <div className="space-y-1">
+                    <p className="text-sm text-muted-foreground">Merchant</p>
+                    <p className="font-medium">{scan.merchant ?? "Receipt"}</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-md border p-3">
+                      <p className="text-xs text-muted-foreground">Paid</p>
+                      <p className="text-lg font-semibold">
+                        {formatMoney(scan.totalPaid, scan.currency)}
+                      </p>
+                    </div>
+                    <div className="rounded-md border p-3">
+                      <p className="text-xs text-muted-foreground">Members</p>
+                      <p className="text-lg font-semibold">
+                        {formatMoney(memberTotal, scan.currency)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {scan.memberTotals.map((member) => (
+                      <div
+                        className="flex items-center justify-between gap-3 rounded-md border p-3"
+                        key={member.personName}
+                      >
+                        <span className="text-sm font-medium">
+                          {member.personName}
+                        </span>
+                        <span className="text-sm">
+                          {formatMoney(member.totalDue, scan.currency)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {scan.receipts.length > 0 ? (
+                    <div className="space-y-2">
+                      {scan.receipts.map((receipt) => (
+                        <div
+                          className="rounded-md border p-3 text-sm"
+                          key={receipt.tag}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="font-medium">{receipt.tag}</span>
+                            <span>
+                              {formatMoney(receipt.grandTotal, scan.currency)}
+                            </span>
+                          </div>
+                          <p className="text-muted-foreground">
+                            {receipt.merchant}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {warnings.length > 0 ? (
+                    <div className="space-y-2">
+                      {warnings.map((warning) => (
+                        <Badge
+                          key={`${warning.code}-${warning.itemId ?? warning.message}`}
+                        >
+                          {warning.message}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Import receipt data to review it here.
+                </p>
+              )}
+
+              {selectedSource ? (
+                <p className="text-xs text-muted-foreground">
+                  Saved as a full expense in {selectedSource.name}.
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+        </form>
+      </div>
+    </div>
+  );
+}

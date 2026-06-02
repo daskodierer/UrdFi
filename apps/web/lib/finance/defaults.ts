@@ -7,12 +7,16 @@ import type {
   SourceType,
 } from "@/lib/finance/types";
 import { createId, nowIso } from "@/lib/id";
-import { DEFAULT_RECEIPT_OCR_MODEL } from "@/lib/receipts/ocr-config";
+import {
+  DEFAULT_GEMINI_API_KEY,
+  DEFAULT_RECEIPT_OCR_MODEL,
+} from "@/lib/receipts/ocr-config";
 
 export const DEFAULT_SETTINGS: FinanceSettings = {
   accentColor: "#0f766e",
   firstRunComplete: false,
   primaryCurrency: "USD",
+  receiptOcrApiKey: DEFAULT_GEMINI_API_KEY,
   receiptOcrModel: DEFAULT_RECEIPT_OCR_MODEL,
   themeMode: "system",
 };
@@ -82,4 +86,3 @@ export function createStarterCategories(): Category[] {
     updatedAt: timestamp,
   }));
 }
-

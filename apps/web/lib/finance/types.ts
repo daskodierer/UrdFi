@@ -74,6 +74,26 @@ export interface Transaction {
   date: string;
   notes?: string;
   tags: string[];
+  photos: TransactionPhoto[];
+  learnedRuleId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TransactionPhoto {
+  id: string;
+  name: string;
+  dataUrl: string;
+  mimeType: string;
+  size: number;
+  createdAt: string;
+}
+
+export interface CategoryRule {
+  id: string;
+  matchText: string;
+  categoryId: string;
+  useCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -83,6 +103,7 @@ export interface FinanceSettings {
   themeMode: ThemeMode;
   accentColor: string;
   firstRunComplete: boolean;
+  receiptOcrApiKey: string;
   receiptOcrModel: string;
 }
 
@@ -91,6 +112,7 @@ export interface FinanceSnapshot {
   sources: Source[];
   categories: Category[];
   transactions: Transaction[];
+  categoryRules: CategoryRule[];
 }
 
 export type SourceInput = Omit<
@@ -102,3 +124,15 @@ export type CategoryInput = Omit<
   Category,
   "id" | "createdAt" | "updatedAt"
 >;
+
+export type TransactionInput = Omit<
+  Transaction,
+  "id" | "createdAt" | "updatedAt" | "learnedRuleId"
+>;
+
+export type TransactionPatch = Partial<
+  Omit<TransactionInput, "photos" | "tags">
+> & {
+  photos?: TransactionPhoto[];
+  tags?: string[];
+};
