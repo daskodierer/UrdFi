@@ -154,6 +154,7 @@ export interface CoverSettlement {
 
 export type BudgetScope = "total" | "source";
 export type BudgetCoverMode = "full-paid" | "my-share";
+export type FxRateProvider = "frankfurter";
 export type RecurringCadence =
   | "daily"
   | "weekly"
@@ -175,6 +176,19 @@ export interface Budget {
   sourceId?: string;
   coverMode: BudgetCoverMode;
   archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FxRate {
+  id: string;
+  baseCurrency: string;
+  quoteCurrency: string;
+  rate: number;
+  provider: FxRateProvider;
+  providerDate: string;
+  fetchedAt: string;
+  expiresAt: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -233,6 +247,7 @@ export interface FinanceSnapshot {
   coverParticipants: CoverParticipant[];
   coverSettlements: CoverSettlement[];
   budgets: Budget[];
+  fxRates: FxRate[];
   recurringRules: RecurringRule[];
   recurringOccurrences: RecurringOccurrenceRecord[];
 }

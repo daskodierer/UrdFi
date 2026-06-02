@@ -11,6 +11,7 @@ import type {
   CoverSettlement,
   FinanceSettings,
   FinanceSnapshot,
+  FxRate,
   Person,
   RecurringOccurrenceRecord,
   RecurringRule,
@@ -20,7 +21,7 @@ import type {
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const SETTINGS_KEY = "settings";
 
 type StoreName =
@@ -34,6 +35,7 @@ type StoreName =
   | "coverParticipants"
   | "coverSettlements"
   | "budgets"
+  | "fxRates"
   | "recurringRules"
   | "recurringOccurrences"
   | "receiptScans"
@@ -99,6 +101,10 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("budgets")) {
         db.createObjectStore("budgets", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("fxRates")) {
+        db.createObjectStore("fxRates", { keyPath: "id" });
       }
 
       if (!db.objectStoreNames.contains("recurringRules")) {
@@ -196,6 +202,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
       coverParticipants: [],
       coverSettlements: [],
       budgets: [],
+      fxRates: [],
       recurringOccurrences: [],
       recurringRules: [],
       people: [],
@@ -216,6 +223,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     coverParticipants,
     coverSettlements,
     budgets,
+    fxRates,
     recurringRules,
     recurringOccurrences,
   ] = await Promise.all([
@@ -229,6 +237,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     getAll<CoverParticipant>("coverParticipants"),
     getAll<CoverSettlement>("coverSettlements"),
     getAll<Budget>("budgets"),
+    getAll<FxRate>("fxRates"),
     getAll<RecurringRule>("recurringRules"),
     getAll<RecurringOccurrenceRecord>("recurringOccurrences"),
   ]);
@@ -240,6 +249,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     coverExpenses,
     coverParticipants,
     coverSettlements,
+    fxRates,
     people,
     recurringOccurrences,
     recurringRules,
@@ -326,6 +336,10 @@ export async function saveBudget(budget: Budget) {
 
 export async function deleteBudgetRecord(id: string) {
   await remove("budgets", id);
+}
+
+export async function saveFxRate(rate: FxRate) {
+  await put<FxRate>("fxRates", rate);
 }
 
 export async function saveRecurringRule(rule: RecurringRule) {

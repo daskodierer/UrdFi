@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Plus,
   ReceiptText,
+  RefreshCcw,
   Save,
   Search,
   Trash2,
@@ -41,6 +42,11 @@ import type {
   TransactionPhoto,
   TransactionType,
 } from "@/lib/finance/types";
+import {
+  convertAmount,
+  getFxRateLookup,
+  roundCurrencyAmount,
+} from "@/lib/fx/rates";
 import { createId, nowIso } from "@/lib/id";
 import { cn } from "@/lib/utils";
 
@@ -211,6 +217,8 @@ export default function TransactionsPage() {
     categories,
     categoryRules,
     deleteTransaction,
+    fxRates,
+    refreshFxRate,
     settings,
     sources,
     transactions,
@@ -235,12 +243,38 @@ export default function TransactionsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkCategoryId, setBulkCategoryId] = useState("");
   const [bulkSourceId, setBulkSourceId] = useState("");
+  const [fxStatus, setFxStatus] = useState<string | null>(null);
 
   const effectiveSourceId = form.sourceId || defaultSource?.id || "";
   const source = sources.find((item) => item.id === effectiveSourceId);
   const destinationSource = sources.find(
     (item) => item.id === form.destinationSourceId,
   );
+  const transferNeedsFx =
+    form.type === "transfer" &&
+    source !== undefined &&
+    destinationSource !== undefined &&
+    source.currency !== destinationSource.currency;
+  const fxLookup = transferNeedsFx
+    ? getFxRateLookup({
+        baseCurrency: source.currency,
+        quoteCurrency: destinationSource.currency,
+        rates: fxRates,
+      })
+    : undefined;
+  const fxConversion =
+    transferNeedsFx && fxLookup
+      ? convertAmount({
+          amount: parseAmount(form.amount),
+          baseCurrency: source.currency,
+          quoteCurrency: destinationSource.currency,
+          rates: fxRates,
+        })
+      : undefined;
+  const roundedFxAmount =
+    fxConversion && destinationSource
+      ? roundCurrencyAmount(fxConversion.amount, destinationSource.currency)
+      : undefined;
   const editingTransaction = transactions.find(
     (transaction) => transaction.id === editingId,
   );
@@ -271,7 +305,10 @@ export default function TransactionsPage() {
       : isPositiveAmount(form.amount)) &&
     (form.type !== "transfer" ||
       (form.destinationSourceId.length > 0 &&
-        form.destinationSourceId !== effectiveSourceId));
+        form.destinationSourceId !== effectiveSourceId &&
+        (!transferNeedsFx ||
+          parseAmount(form.destinationAmount) > 0 ||
+          fxLookup !== undefined)));
 
   function updateForm(partial: Partial<TransactionFormState>) {
     setForm((current) => ({
@@ -313,6 +350,7 @@ export default function TransactionsPage() {
   function resetForm() {
     setEditingId(null);
     setForm(createEmptyForm(defaultSource));
+    setFxStatus(null);
   }
 
   async function addPhotos(files: FileList | null) {
@@ -338,7 +376,7 @@ export default function TransactionsPage() {
     const amount = parseAmount(form.amount);
     const destinationAmount =
       form.type === "transfer"
-        ? parseAmount(form.destinationAmount) || amount
+        ? parseAmount(form.destinationAmount) || roundedFxAmount || amount
         : undefined;
 
     return {
@@ -376,6 +414,43 @@ export default function TransactionsPage() {
     }
 
     resetForm();
+  }
+
+  async function refreshTransferRate() {
+    if (!transferNeedsFx || !source || !destinationSource) {
+      return;
+    }
+
+    setFxStatus("Fetching rate...");
+
+    try {
+      const rate = await refreshFxRate({
+        baseCurrency: source.currency,
+        quoteCurrency: destinationSource.currency,
+      });
+      const amount = parseAmount(form.amount);
+
+      if (rate && amount > 0) {
+        updateForm({
+          destinationAmount: String(
+            roundCurrencyAmount(amount * rate.rate, destinationSource.currency),
+          ),
+        });
+      }
+
+      setFxStatus("Rate saved.");
+    } catch {
+      setFxStatus("Rate unavailable.");
+    }
+  }
+
+  function useCachedTransferRate() {
+    if (roundedFxAmount === undefined) {
+      return;
+    }
+
+    updateForm({ destinationAmount: String(roundedFxAmount) });
+    setFxStatus("Cached rate applied.");
   }
 
   function toggleSelected(id: string) {
@@ -583,6 +658,51 @@ export default function TransactionsPage() {
                 />
               </div>
             )}
+
+            {transferNeedsFx ? (
+              <div className="space-y-3 rounded-lg border p-3 sm:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <Label>FX rate</Label>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {fxLookup
+                        ? `1 ${source.currency} = ${fxLookup.rate} ${destinationSource.currency}`
+                        : `No saved ${source.currency} to ${destinationSource.currency} rate`}
+                    </p>
+                  </div>
+                  {fxLookup ? <Badge>{fxLookup.status}</Badge> : null}
+                </div>
+                {roundedFxAmount !== undefined ? (
+                  <p className="text-sm">
+                    Estimated received:{" "}
+                    <span className="font-medium">
+                      {formatMoney(roundedFxAmount, destinationSource.currency)}
+                    </span>
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    disabled={roundedFxAmount === undefined}
+                    onClick={useCachedTransferRate}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Use rate
+                  </Button>
+                  <Button
+                    onClick={refreshTransferRate}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <RefreshCcw aria-hidden="true" className="h-4 w-4" />
+                    Refresh
+                  </Button>
+                  {fxStatus ? <Badge>{fxStatus}</Badge> : null}
+                </div>
+              </div>
+            ) : null}
 
             {form.type === "transfer" ? (
               <div className="space-y-2 sm:col-span-2">
@@ -933,10 +1053,11 @@ export default function TransactionsPage() {
                             <Badge>{TYPE_LABELS[transaction.type as CoreTransactionType]}</Badge>
                           </div>
                           <CardDescription>
-                            {new Date(transaction.date).toLocaleDateString()} ·{" "}
+                            {new Date(transaction.date).toLocaleDateString()}{" "}
+                            -{" "}
                             {sourceForTransaction?.name ?? "Missing source"}
                             {destinationForTransaction
-                              ? ` → ${destinationForTransaction.name}`
+                              ? ` -> ${destinationForTransaction.name}`
                               : ""}
                           </CardDescription>
                         </div>

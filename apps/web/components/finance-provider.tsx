@@ -35,6 +35,7 @@ import {
   saveCoverExpense,
   saveCoverParticipant,
   saveCoverSettlement,
+  saveFxRate,
   savePerson,
   saveRecurringOccurrence,
   saveRecurringRule,
@@ -54,6 +55,7 @@ import type {
   CoverSettlement,
   CoverSettlementInput,
   FinanceSettings,
+  FxRate,
   Person,
   PersonInput,
   RecurringOccurrenceRecord,
@@ -65,6 +67,7 @@ import type {
   TransactionInput,
   TransactionPatch,
 } from "@/lib/finance/types";
+import { fetchFxRate, getFxRateId } from "@/lib/fx/rates";
 import { createId, nowIso } from "@/lib/id";
 
 type FirstRunInput = {
@@ -102,6 +105,7 @@ type FinanceContextValue = {
   deleteSource: (id: string) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
+  fxRates: FxRate[];
   isFirstRun: boolean;
   isLoading: boolean;
   markRecurringOccurrencePaid: (input: {
@@ -110,6 +114,10 @@ type FinanceContextValue = {
   }) => Promise<void>;
   people: Person[];
   refresh: () => Promise<void>;
+  refreshFxRate: (input: {
+    baseCurrency: string;
+    quoteCurrency: string;
+  }) => Promise<FxRate | undefined>;
   recurringOccurrences: RecurringOccurrenceRecord[];
   recurringRules: RecurringRule[];
   seedCategories: () => Promise<void>;
@@ -156,6 +164,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [fxRates, setFxRates] = useState<FxRate[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
   const [recurringOccurrences, setRecurringOccurrences] = useState<
@@ -183,6 +192,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setTransactions(snapshot.transactions);
       setCategoryRules(snapshot.categoryRules);
       setBudgets(snapshot.budgets);
+      setFxRates(snapshot.fxRates);
       setPeople(snapshot.people);
       setRecurringRules(snapshot.recurringRules);
       setRecurringOccurrences(snapshot.recurringOccurrences);
@@ -349,6 +359,35 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     setBudgets((current) => current.filter((budget) => budget.id !== id));
     await deleteBudgetRecord(id);
   }, []);
+
+  const refreshFxRate = useCallback(
+    async (input: { baseCurrency: string; quoteCurrency: string }) => {
+      const rateId = getFxRateId(input.baseCurrency, input.quoteCurrency);
+      const cached = fxRates.find((rate) => rate.id === rateId);
+
+      try {
+        const rate = await fetchFxRate(input);
+
+        setFxRates((current) => {
+          if (current.some((item) => item.id === rate.id)) {
+            return current.map((item) => (item.id === rate.id ? rate : item));
+          }
+
+          return [...current, rate];
+        });
+        await saveFxRate(rate);
+
+        return rate;
+      } catch (error) {
+        if (cached) {
+          return cached;
+        }
+
+        throw error;
+      }
+    },
+    [fxRates],
+  );
 
   const addRecurringRule = useCallback(async (input: RecurringRuleInput) => {
     const timestamp = nowIso();
@@ -855,11 +894,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteSource,
       deleteTransaction,
       error,
+      fxRates,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
       markRecurringOccurrencePaid,
       people,
       refresh,
+      refreshFxRate,
       recurringOccurrences,
       recurringRules,
       seedCategories,
@@ -901,10 +942,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteSource,
       deleteTransaction,
       error,
+      fxRates,
       isLoading,
       markRecurringOccurrencePaid,
       people,
       refresh,
+      refreshFxRate,
       recurringOccurrences,
       recurringRules,
       seedCategories,

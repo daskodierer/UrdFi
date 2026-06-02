@@ -15,8 +15,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { formatMoney } from "@/lib/currency";
-import { computeSourceBalance, summarizePeriod } from "@/lib/finance/balances";
+import { computeSourceBalance } from "@/lib/finance/balances";
 import type { Transaction } from "@/lib/finance/types";
+import { summarizePeriodInCurrency } from "@/lib/fx/summary";
 import { summarizeSubscriptionMonth } from "@/lib/recurring/engine";
 import { cn } from "@/lib/utils";
 
@@ -57,6 +58,7 @@ function transactionsForDay(transactions: Transaction[], day: Date) {
 export default function HomePage() {
   const {
     categories,
+    fxRates,
     isLoading,
     recurringOccurrences,
     recurringRules,
@@ -66,12 +68,13 @@ export default function HomePage() {
   } = useFinance();
   const now = new Date();
   const calendarCells = getCalendarCells(now);
-  const periodSummary = summarizePeriod(
-    transactions.filter(
-      (transaction) => transaction.currency === settings.primaryCurrency,
-    ),
-    now,
-  );
+  const periodSummary = summarizePeriodInCurrency({
+    fxRates,
+    month: now,
+    sources,
+    targetCurrency: settings.primaryCurrency,
+    transactions,
+  });
   const activeSources = sources.filter((source) => !source.archived);
   const activeCategories = categories.filter((category) => !category.archived);
   const balances = activeSources.map((source) => ({
@@ -155,6 +158,11 @@ export default function HomePage() {
             >
               {formatMoney(periodSummary.net, settings.primaryCurrency)}
             </CardTitle>
+            {periodSummary.skipped > 0 ? (
+              <CardDescription>
+                {periodSummary.skipped} skipped, missing FX
+              </CardDescription>
+            ) : null}
           </CardHeader>
         </Card>
         <Card>
