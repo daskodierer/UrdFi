@@ -17,13 +17,21 @@ import {
   createStarterCategories,
 } from "@/lib/finance/defaults";
 import {
+  deleteCoverExpenseRecord,
+  deleteCoverParticipantRecord,
+  deleteCoverSettlementRecord,
   deleteCategoryRecord,
+  deletePersonRecord,
   deleteSourceRecord,
   deleteTransactionRecord,
   loadFinanceSnapshot,
   saveCategories,
   saveCategory,
   saveCategoryRule,
+  saveCoverExpense,
+  saveCoverParticipant,
+  saveCoverSettlement,
+  savePerson,
   saveSettings,
   saveSource,
   saveTransaction,
@@ -32,7 +40,14 @@ import type {
   Category,
   CategoryInput,
   CategoryRule,
+  CoverExpense,
+  CoverExpenseInput,
+  CoverParticipant,
+  CoverSettlement,
+  CoverSettlementInput,
   FinanceSettings,
+  Person,
+  PersonInput,
   Source,
   SourceInput,
   Transaction,
@@ -48,31 +63,41 @@ type FirstRunInput = {
 
 type FinanceContextValue = {
   addCategory: (input: CategoryInput) => Promise<void>;
+  addCoverExpense: (input: CoverExpenseInput) => Promise<void>;
+  addPerson: (input: PersonInput) => Promise<void>;
   addSource: (input: SourceInput) => Promise<void>;
   addTransaction: (
     input: TransactionInput,
     options?: { learnCategory?: boolean },
-  ) => Promise<void>;
+  ) => Promise<Transaction>;
   categories: Category[];
   categoryRules: CategoryRule[];
+  coverExpenses: CoverExpense[];
+  coverParticipants: CoverParticipant[];
+  coverSettlements: CoverSettlement[];
   bulkDeleteTransactions: (ids: string[]) => Promise<void>;
   bulkUpdateTransactions: (
     ids: string[],
     patch: TransactionPatch,
   ) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
+  deleteCoverExpense: (id: string) => Promise<void>;
+  deletePerson: (id: string) => Promise<void>;
   deleteSource: (id: string) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
   isFirstRun: boolean;
   isLoading: boolean;
+  people: Person[];
   refresh: () => Promise<void>;
   seedCategories: () => Promise<void>;
+  settleCoverParticipant: (input: CoverSettlementInput) => Promise<void>;
   settings: FinanceSettings;
   setupFirstRun: (input: FirstRunInput) => Promise<void>;
   sources: Source[];
   transactions: Transaction[];
   updateCategory: (id: string, input: CategoryInput) => Promise<void>;
+  updatePerson: (id: string, input: PersonInput) => Promise<void>;
   updateSettings: (settings: Partial<FinanceSettings>) => Promise<void>;
   updateSource: (id: string, input: SourceInput) => Promise<void>;
   updateTransaction: (
@@ -102,6 +127,14 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [coverExpenses, setCoverExpenses] = useState<CoverExpense[]>([]);
+  const [coverParticipants, setCoverParticipants] = useState<CoverParticipant[]>(
+    [],
+  );
+  const [coverSettlements, setCoverSettlements] = useState<CoverSettlement[]>(
+    [],
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,6 +149,10 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setCategories(snapshot.categories);
       setTransactions(snapshot.transactions);
       setCategoryRules(snapshot.categoryRules);
+      setPeople(snapshot.people);
+      setCoverExpenses(snapshot.coverExpenses);
+      setCoverParticipants(snapshot.coverParticipants);
+      setCoverSettlements(snapshot.coverSettlements);
     } catch {
       setError("Local storage is unavailable.");
     } finally {
@@ -237,6 +274,46 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     await deleteCategoryRecord(id);
   }, []);
 
+  const addPerson = useCallback(async (input: PersonInput) => {
+    const timestamp = nowIso();
+    const person: Person = {
+      ...input,
+      createdAt: timestamp,
+      id: createId("person"),
+      updatedAt: timestamp,
+    };
+
+    setPeople((current) => [...current, person]);
+    await savePerson(person);
+  }, []);
+
+  const updatePerson = useCallback(
+    async (id: string, input: PersonInput) => {
+      const existing = people.find((person) => person.id === id);
+
+      if (!existing) {
+        return;
+      }
+
+      const next: Person = {
+        ...existing,
+        ...input,
+        updatedAt: nowIso(),
+      };
+
+      setPeople((current) =>
+        current.map((person) => (person.id === id ? next : person)),
+      );
+      await savePerson(next);
+    },
+    [people],
+  );
+
+  const deletePerson = useCallback(async (id: string) => {
+    setPeople((current) => current.filter((person) => person.id !== id));
+    await deletePersonRecord(id);
+  }, []);
+
   const learnCategoryRule = useCallback(
     async (title: string, categoryId: string) => {
       const matchText = normalizeRuleText(title);
@@ -299,6 +376,8 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
       setTransactions((current) => [...current, transaction]);
       await saveTransaction(transaction);
+
+      return transaction;
     },
     [learnCategoryRule],
   );
@@ -375,6 +454,124 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [transactions],
   );
 
+  const addCoverExpense = useCallback(async (input: CoverExpenseInput) => {
+    const timestamp = nowIso();
+    const { participants, ...coverInput } = input;
+    const cover: CoverExpense = {
+      ...coverInput,
+      createdAt: timestamp,
+      id: createId("cover"),
+      updatedAt: timestamp,
+    };
+    const coverParticipants: CoverParticipant[] = participants.map(
+      (participant) => ({
+        ...participant,
+        coverExpenseId: cover.id,
+        createdAt: timestamp,
+        id: createId("part"),
+        updatedAt: timestamp,
+      }),
+    );
+
+    setCoverExpenses((current) => [...current, cover]);
+    setCoverParticipants((current) => [...current, ...coverParticipants]);
+    await Promise.all([
+      saveCoverExpense(cover),
+      ...coverParticipants.map((participant) =>
+        saveCoverParticipant(participant),
+      ),
+    ]);
+  }, []);
+
+  const deleteCoverExpense = useCallback(
+    async (id: string) => {
+      const participants = coverParticipants.filter(
+        (participant) => participant.coverExpenseId === id,
+      );
+      const participantIds = new Set(
+        participants.map((participant) => participant.id),
+      );
+      const settlements = coverSettlements.filter(
+        (settlement) =>
+          settlement.coverExpenseId === id ||
+          participantIds.has(settlement.participantId),
+      );
+
+      setCoverExpenses((current) => current.filter((cover) => cover.id !== id));
+      setCoverParticipants((current) =>
+        current.filter((participant) => participant.coverExpenseId !== id),
+      );
+      setCoverSettlements((current) =>
+        current.filter(
+          (settlement) =>
+            settlement.coverExpenseId !== id &&
+            !participantIds.has(settlement.participantId),
+        ),
+      );
+      await Promise.all([
+        deleteCoverExpenseRecord(id),
+        ...participants.map((participant) =>
+          deleteCoverParticipantRecord(participant.id),
+        ),
+        ...settlements.map((settlement) =>
+          deleteCoverSettlementRecord(settlement.id),
+        ),
+      ]);
+    },
+    [coverParticipants, coverSettlements],
+  );
+
+  const settleCoverParticipant = useCallback(
+    async (input: CoverSettlementInput) => {
+      const cover = coverExpenses.find(
+        (item) => item.id === input.coverExpenseId,
+      );
+      const participant = coverParticipants.find(
+        (item) => item.id === input.participantId,
+      );
+
+      if (!cover || !participant || input.amount <= 0) {
+        return;
+      }
+
+      const timestamp = nowIso();
+      const transaction: Transaction = {
+        amount: input.amount,
+        createdAt: timestamp,
+        currency: cover.currency,
+        date: input.date,
+        id: createId("txn"),
+        notes:
+          input.notes ??
+          `Cover settlement for ${cover.title} from ${participant.personName}.`,
+        photos: [],
+        sourceId: input.sourceId,
+        tags: ["cover", "settlement"],
+        title: `${participant.personName} paid back ${cover.title}`,
+        type: "income",
+        updatedAt: timestamp,
+      };
+      const settlement: CoverSettlement = {
+        ...input,
+        createdAt: timestamp,
+        currency: cover.currency,
+        id: createId("settlement"),
+        personId: participant.personId,
+        personName: participant.personName,
+        transactionId: transaction.id,
+        updatedAt: timestamp,
+      };
+
+      setTransactions((current) => [...current, transaction]);
+      setCoverSettlements((current) => [...current, settlement]);
+      await Promise.all([
+        saveTransaction(transaction),
+        saveCoverSettlement(settlement),
+      ]);
+    },
+    [coverExpenses, coverParticipants],
+  );
+
   const seedCategories = useCallback(async () => {
     const seeded = createStarterCategories();
     setCategories(seeded);
@@ -413,49 +610,69 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const value = useMemo<FinanceContextValue>(
     () => ({
       addCategory,
+      addCoverExpense,
+      addPerson,
       addSource,
       addTransaction,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
       categories,
       categoryRules,
+      coverExpenses,
+      coverParticipants,
+      coverSettlements,
       deleteCategory,
+      deleteCoverExpense,
+      deletePerson,
       deleteSource,
       deleteTransaction,
       error,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
+      people,
       refresh,
       seedCategories,
+      settleCoverParticipant,
       settings,
       setupFirstRun,
       sources,
       transactions,
       updateCategory,
+      updatePerson,
       updateSettings,
       updateSource,
       updateTransaction,
     }),
     [
       addCategory,
+      addCoverExpense,
+      addPerson,
       addSource,
       addTransaction,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
       categories,
       categoryRules,
+      coverExpenses,
+      coverParticipants,
+      coverSettlements,
       deleteCategory,
+      deleteCoverExpense,
+      deletePerson,
       deleteSource,
       deleteTransaction,
       error,
       isLoading,
+      people,
       refresh,
       seedCategories,
+      settleCoverParticipant,
       settings,
       setupFirstRun,
       sources,
       transactions,
       updateCategory,
+      updatePerson,
       updateSettings,
       updateSource,
       updateTransaction,

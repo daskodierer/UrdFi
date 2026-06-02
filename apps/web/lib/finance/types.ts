@@ -98,6 +98,60 @@ export interface CategoryRule {
   updatedAt: string;
 }
 
+export interface Person {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  notes: string;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CoverSplitMode = "equal" | "amount" | "percent" | "shares";
+
+export interface CoverExpense {
+  id: string;
+  transactionId: string;
+  title: string;
+  date: string;
+  currency: string;
+  totalAmount: number;
+  reminderDays: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoverParticipant {
+  id: string;
+  coverExpenseId: string;
+  personId?: string;
+  personName: string;
+  isMe: boolean;
+  splitMode: CoverSplitMode;
+  splitValue: number;
+  shareAmount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoverSettlement {
+  id: string;
+  coverExpenseId: string;
+  participantId: string;
+  personId?: string;
+  personName: string;
+  transactionId: string;
+  sourceId: string;
+  amount: number;
+  currency: string;
+  date: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface FinanceSettings {
   primaryCurrency: string;
   themeMode: ThemeMode;
@@ -113,6 +167,10 @@ export interface FinanceSnapshot {
   categories: Category[];
   transactions: Transaction[];
   categoryRules: CategoryRule[];
+  people: Person[];
+  coverExpenses: CoverExpense[];
+  coverParticipants: CoverParticipant[];
+  coverSettlements: CoverSettlement[];
 }
 
 export type SourceInput = Omit<
@@ -136,3 +194,28 @@ export type TransactionPatch = Partial<
   photos?: TransactionPhoto[];
   tags?: string[];
 };
+
+export type PersonInput = Omit<Person, "id" | "createdAt" | "updatedAt">;
+
+export type CoverParticipantInput = Omit<
+  CoverParticipant,
+  "id" | "coverExpenseId" | "createdAt" | "updatedAt"
+>;
+
+export type CoverExpenseInput = Omit<
+  CoverExpense,
+  "id" | "createdAt" | "updatedAt"
+> & {
+  participants: CoverParticipantInput[];
+};
+
+export type CoverSettlementInput = Omit<
+  CoverSettlement,
+  | "id"
+  | "transactionId"
+  | "currency"
+  | "personId"
+  | "personName"
+  | "createdAt"
+  | "updatedAt"
+>;

@@ -5,15 +5,19 @@ import {
 import type {
   Category,
   CategoryRule,
+  CoverExpense,
+  CoverParticipant,
+  CoverSettlement,
   FinanceSettings,
   FinanceSnapshot,
+  Person,
   Source,
   Transaction,
 } from "@/lib/finance/types";
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const SETTINGS_KEY = "settings";
 
 type StoreName =
@@ -22,6 +26,10 @@ type StoreName =
   | "categories"
   | "transactions"
   | "categoryRules"
+  | "people"
+  | "coverExpenses"
+  | "coverParticipants"
+  | "coverSettlements"
   | "receiptScans"
   | "receiptImages";
 type SettingsRecord = {
@@ -65,6 +73,22 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("categoryRules")) {
         db.createObjectStore("categoryRules", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("people")) {
+        db.createObjectStore("people", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("coverExpenses")) {
+        db.createObjectStore("coverExpenses", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("coverParticipants")) {
+        db.createObjectStore("coverParticipants", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("coverSettlements")) {
+        db.createObjectStore("coverSettlements", { keyPath: "id" });
       }
 
       if (!db.objectStoreNames.contains("receiptScans")) {
@@ -150,24 +174,45 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     return {
       categoryRules: [],
       categories: createStarterCategories(),
+      coverExpenses: [],
+      coverParticipants: [],
+      coverSettlements: [],
+      people: [],
       settings: DEFAULT_SETTINGS,
       sources: [],
       transactions: [],
     };
   }
 
-  const [settings, sources, categories, transactions, categoryRules] =
-    await Promise.all([
-      readSettings(),
-      getAll<Source>("sources"),
-      getAll<Category>("categories"),
-      getAll<Transaction>("transactions"),
-      getAll<CategoryRule>("categoryRules"),
-    ]);
+  const [
+    settings,
+    sources,
+    categories,
+    transactions,
+    categoryRules,
+    people,
+    coverExpenses,
+    coverParticipants,
+    coverSettlements,
+  ] = await Promise.all([
+    readSettings(),
+    getAll<Source>("sources"),
+    getAll<Category>("categories"),
+    getAll<Transaction>("transactions"),
+    getAll<CategoryRule>("categoryRules"),
+    getAll<Person>("people"),
+    getAll<CoverExpense>("coverExpenses"),
+    getAll<CoverParticipant>("coverParticipants"),
+    getAll<CoverSettlement>("coverSettlements"),
+  ]);
 
   return {
     categoryRules,
     categories,
+    coverExpenses,
+    coverParticipants,
+    coverSettlements,
+    people,
     settings,
     sources,
     transactions,
@@ -211,6 +256,38 @@ export async function deleteTransactionRecord(id: string) {
 
 export async function saveCategoryRule(rule: CategoryRule) {
   await put<CategoryRule>("categoryRules", rule);
+}
+
+export async function savePerson(person: Person) {
+  await put<Person>("people", person);
+}
+
+export async function deletePersonRecord(id: string) {
+  await remove("people", id);
+}
+
+export async function saveCoverExpense(cover: CoverExpense) {
+  await put<CoverExpense>("coverExpenses", cover);
+}
+
+export async function deleteCoverExpenseRecord(id: string) {
+  await remove("coverExpenses", id);
+}
+
+export async function saveCoverParticipant(participant: CoverParticipant) {
+  await put<CoverParticipant>("coverParticipants", participant);
+}
+
+export async function deleteCoverParticipantRecord(id: string) {
+  await remove("coverParticipants", id);
+}
+
+export async function saveCoverSettlement(settlement: CoverSettlement) {
+  await put<CoverSettlement>("coverSettlements", settlement);
+}
+
+export async function deleteCoverSettlementRecord(id: string) {
+  await remove("coverSettlements", id);
 }
 
 export async function saveReceiptScan(scan: ReceiptScan) {
