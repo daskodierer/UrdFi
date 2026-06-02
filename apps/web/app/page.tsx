@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarDays, Plus, Tags, WalletCards } from "lucide-react";
+import { CalendarDays, Plus, Repeat, Tags, WalletCards } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
 import { useFinance } from "@/components/finance-provider";
@@ -17,6 +17,7 @@ import {
 import { formatMoney } from "@/lib/currency";
 import { computeSourceBalance, summarizePeriod } from "@/lib/finance/balances";
 import type { Transaction } from "@/lib/finance/types";
+import { summarizeSubscriptionMonth } from "@/lib/recurring/engine";
 import { cn } from "@/lib/utils";
 
 function getCalendarCells(month: Date) {
@@ -54,8 +55,15 @@ function transactionsForDay(transactions: Transaction[], day: Date) {
 }
 
 export default function HomePage() {
-  const { categories, isLoading, settings, sources, transactions } =
-    useFinance();
+  const {
+    categories,
+    isLoading,
+    recurringOccurrences,
+    recurringRules,
+    settings,
+    sources,
+    transactions,
+  } = useFinance();
   const now = new Date();
   const calendarCells = getCalendarCells(now);
   const periodSummary = summarizePeriod(
@@ -70,6 +78,12 @@ export default function HomePage() {
     balance: computeSourceBalance(source, transactions),
     source,
   }));
+  const subscriptionSummary = summarizeSubscriptionMonth({
+    currency: settings.primaryCurrency,
+    month: now,
+    records: recurringOccurrences,
+    rules: recurringRules,
+  });
   const today = new Date();
 
   if (isLoading) {
@@ -113,7 +127,7 @@ export default function HomePage() {
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-4">
         <Card>
           <CardHeader>
             <CardDescription>Income</CardDescription>
@@ -141,6 +155,20 @@ export default function HomePage() {
             >
               {formatMoney(periodSummary.net, settings.primaryCurrency)}
             </CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardDescription className="flex items-center gap-2">
+              <Repeat aria-hidden="true" className="h-4 w-4" />
+              Subscriptions
+            </CardDescription>
+            <CardTitle className="text-2xl">
+              {formatMoney(subscriptionSummary.total, settings.primaryCurrency)}
+            </CardTitle>
+            <CardDescription>
+              {subscriptionSummary.count} this month
+            </CardDescription>
           </CardHeader>
         </Card>
       </div>

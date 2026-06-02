@@ -154,6 +154,17 @@ export interface CoverSettlement {
 
 export type BudgetScope = "total" | "source";
 export type BudgetCoverMode = "full-paid" | "my-share";
+export type RecurringCadence =
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "yearly"
+  | "custom";
+export type RecurringTransactionType = Extract<
+  TransactionType,
+  "expense" | "income" | "refund" | "correction"
+>;
+export type RecurringOccurrenceStatus = "paid" | "skipped";
 
 export interface Budget {
   id: string;
@@ -164,6 +175,40 @@ export interface Budget {
   sourceId?: string;
   coverMode: BudgetCoverMode;
   archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecurringRule {
+  id: string;
+  title: string;
+  transactionType: RecurringTransactionType;
+  amount: number;
+  currency: string;
+  sourceId: string;
+  categoryId?: string;
+  notes: string;
+  tags: string[];
+  startDate: string;
+  endDate?: string;
+  cadence: RecurringCadence;
+  interval: number;
+  customIntervalDays?: number;
+  dayOfWeek?: number;
+  dayOfMonth?: number;
+  monthOfYear?: number;
+  subscription: boolean;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecurringOccurrenceRecord {
+  id: string;
+  ruleId: string;
+  occurrenceDate: string;
+  status: RecurringOccurrenceStatus;
+  transactionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -188,6 +233,8 @@ export interface FinanceSnapshot {
   coverParticipants: CoverParticipant[];
   coverSettlements: CoverSettlement[];
   budgets: Budget[];
+  recurringRules: RecurringRule[];
+  recurringOccurrences: RecurringOccurrenceRecord[];
 }
 
 export type SourceInput = Omit<
@@ -238,3 +285,8 @@ export type CoverSettlementInput = Omit<
 >;
 
 export type BudgetInput = Omit<Budget, "id" | "createdAt" | "updatedAt">;
+
+export type RecurringRuleInput = Omit<
+  RecurringRule,
+  "id" | "createdAt" | "updatedAt"
+>;

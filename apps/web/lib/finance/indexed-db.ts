@@ -12,13 +12,15 @@ import type {
   FinanceSettings,
   FinanceSnapshot,
   Person,
+  RecurringOccurrenceRecord,
+  RecurringRule,
   Source,
   Transaction,
 } from "@/lib/finance/types";
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const SETTINGS_KEY = "settings";
 
 type StoreName =
@@ -32,6 +34,8 @@ type StoreName =
   | "coverParticipants"
   | "coverSettlements"
   | "budgets"
+  | "recurringRules"
+  | "recurringOccurrences"
   | "receiptScans"
   | "receiptImages";
 type SettingsRecord = {
@@ -95,6 +99,14 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("budgets")) {
         db.createObjectStore("budgets", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("recurringRules")) {
+        db.createObjectStore("recurringRules", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("recurringOccurrences")) {
+        db.createObjectStore("recurringOccurrences", { keyPath: "id" });
       }
 
       if (!db.objectStoreNames.contains("receiptScans")) {
@@ -184,6 +196,8 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
       coverParticipants: [],
       coverSettlements: [],
       budgets: [],
+      recurringOccurrences: [],
+      recurringRules: [],
       people: [],
       settings: DEFAULT_SETTINGS,
       sources: [],
@@ -202,6 +216,8 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     coverParticipants,
     coverSettlements,
     budgets,
+    recurringRules,
+    recurringOccurrences,
   ] = await Promise.all([
     readSettings(),
     getAll<Source>("sources"),
@@ -213,6 +229,8 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     getAll<CoverParticipant>("coverParticipants"),
     getAll<CoverSettlement>("coverSettlements"),
     getAll<Budget>("budgets"),
+    getAll<RecurringRule>("recurringRules"),
+    getAll<RecurringOccurrenceRecord>("recurringOccurrences"),
   ]);
 
   return {
@@ -223,6 +241,8 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     coverParticipants,
     coverSettlements,
     people,
+    recurringOccurrences,
+    recurringRules,
     settings,
     sources,
     transactions,
@@ -306,6 +326,22 @@ export async function saveBudget(budget: Budget) {
 
 export async function deleteBudgetRecord(id: string) {
   await remove("budgets", id);
+}
+
+export async function saveRecurringRule(rule: RecurringRule) {
+  await put<RecurringRule>("recurringRules", rule);
+}
+
+export async function deleteRecurringRuleRecord(id: string) {
+  await remove("recurringRules", id);
+}
+
+export async function saveRecurringOccurrence(record: RecurringOccurrenceRecord) {
+  await put<RecurringOccurrenceRecord>("recurringOccurrences", record);
+}
+
+export async function deleteRecurringOccurrenceRecord(id: string) {
+  await remove("recurringOccurrences", id);
 }
 
 export async function saveReceiptScan(scan: ReceiptScan) {

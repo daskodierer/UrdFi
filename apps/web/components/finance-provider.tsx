@@ -23,6 +23,8 @@ import {
   deleteCoverSettlementRecord,
   deleteCategoryRecord,
   deletePersonRecord,
+  deleteRecurringOccurrenceRecord,
+  deleteRecurringRuleRecord,
   deleteSourceRecord,
   deleteTransactionRecord,
   loadFinanceSnapshot,
@@ -34,6 +36,8 @@ import {
   saveCoverParticipant,
   saveCoverSettlement,
   savePerson,
+  saveRecurringOccurrence,
+  saveRecurringRule,
   saveSettings,
   saveSource,
   saveTransaction,
@@ -52,6 +56,9 @@ import type {
   FinanceSettings,
   Person,
   PersonInput,
+  RecurringOccurrenceRecord,
+  RecurringRule,
+  RecurringRuleInput,
   Source,
   SourceInput,
   Transaction,
@@ -70,6 +77,7 @@ type FinanceContextValue = {
   addCategory: (input: CategoryInput) => Promise<void>;
   addCoverExpense: (input: CoverExpenseInput) => Promise<void>;
   addPerson: (input: PersonInput) => Promise<void>;
+  addRecurringRule: (input: RecurringRuleInput) => Promise<void>;
   addSource: (input: SourceInput) => Promise<void>;
   addTransaction: (
     input: TransactionInput,
@@ -90,22 +98,34 @@ type FinanceContextValue = {
   deleteCategory: (id: string) => Promise<void>;
   deleteCoverExpense: (id: string) => Promise<void>;
   deletePerson: (id: string) => Promise<void>;
+  deleteRecurringRule: (id: string) => Promise<void>;
   deleteSource: (id: string) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
   isFirstRun: boolean;
   isLoading: boolean;
+  markRecurringOccurrencePaid: (input: {
+    occurrenceDate: string;
+    ruleId: string;
+  }) => Promise<void>;
   people: Person[];
   refresh: () => Promise<void>;
+  recurringOccurrences: RecurringOccurrenceRecord[];
+  recurringRules: RecurringRule[];
   seedCategories: () => Promise<void>;
   settleCoverParticipant: (input: CoverSettlementInput) => Promise<void>;
   settings: FinanceSettings;
+  skipRecurringOccurrence: (input: {
+    occurrenceDate: string;
+    ruleId: string;
+  }) => Promise<void>;
   setupFirstRun: (input: FirstRunInput) => Promise<void>;
   sources: Source[];
   transactions: Transaction[];
   updateBudget: (id: string, input: BudgetInput) => Promise<void>;
   updateCategory: (id: string, input: CategoryInput) => Promise<void>;
   updatePerson: (id: string, input: PersonInput) => Promise<void>;
+  updateRecurringRule: (id: string, input: RecurringRuleInput) => Promise<void>;
   updateSettings: (settings: Partial<FinanceSettings>) => Promise<void>;
   updateSource: (id: string, input: SourceInput) => Promise<void>;
   updateTransaction: (
@@ -137,6 +157,10 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
+  const [recurringOccurrences, setRecurringOccurrences] = useState<
+    RecurringOccurrenceRecord[]
+  >([]);
   const [coverExpenses, setCoverExpenses] = useState<CoverExpense[]>([]);
   const [coverParticipants, setCoverParticipants] = useState<CoverParticipant[]>(
     [],
@@ -160,6 +184,8 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setCategoryRules(snapshot.categoryRules);
       setBudgets(snapshot.budgets);
       setPeople(snapshot.people);
+      setRecurringRules(snapshot.recurringRules);
+      setRecurringOccurrences(snapshot.recurringOccurrences);
       setCoverExpenses(snapshot.coverExpenses);
       setCoverParticipants(snapshot.coverParticipants);
       setCoverSettlements(snapshot.coverSettlements);
@@ -323,6 +349,101 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     setBudgets((current) => current.filter((budget) => budget.id !== id));
     await deleteBudgetRecord(id);
   }, []);
+
+  const addRecurringRule = useCallback(async (input: RecurringRuleInput) => {
+    const timestamp = nowIso();
+    const rule: RecurringRule = {
+      ...input,
+      createdAt: timestamp,
+      id: createId("rule"),
+      updatedAt: timestamp,
+    };
+
+    setRecurringRules((current) => [...current, rule]);
+    await saveRecurringRule(rule);
+  }, []);
+
+  const updateRecurringRule = useCallback(
+    async (id: string, input: RecurringRuleInput) => {
+      const existing = recurringRules.find((rule) => rule.id === id);
+
+      if (!existing) {
+        return;
+      }
+
+      const next: RecurringRule = {
+        ...existing,
+        ...input,
+        updatedAt: nowIso(),
+      };
+
+      setRecurringRules((current) =>
+        current.map((rule) => (rule.id === id ? next : rule)),
+      );
+      await saveRecurringRule(next);
+    },
+    [recurringRules],
+  );
+
+  const deleteRecurringRule = useCallback(
+    async (id: string) => {
+      const records = recurringOccurrences.filter(
+        (record) => record.ruleId === id,
+      );
+
+      setRecurringRules((current) => current.filter((rule) => rule.id !== id));
+      setRecurringOccurrences((current) =>
+        current.filter((record) => record.ruleId !== id),
+      );
+      await Promise.all([
+        deleteRecurringRuleRecord(id),
+        ...records.map((record) => deleteRecurringOccurrenceRecord(record.id)),
+      ]);
+    },
+    [recurringOccurrences],
+  );
+
+  const saveOccurrenceStatus = useCallback(
+    async (input: {
+      occurrenceDate: string;
+      ruleId: string;
+      status: "paid" | "skipped";
+      transactionId?: string;
+    }) => {
+      const timestamp = nowIso();
+      const existing = recurringOccurrences.find(
+        (record) =>
+          record.ruleId === input.ruleId &&
+          record.occurrenceDate === input.occurrenceDate,
+      );
+      const record: RecurringOccurrenceRecord = existing
+        ? {
+            ...existing,
+            status: input.status,
+            transactionId: input.transactionId,
+            updatedAt: timestamp,
+          }
+        : {
+            createdAt: timestamp,
+            id: createId("occ"),
+            occurrenceDate: input.occurrenceDate,
+            ruleId: input.ruleId,
+            status: input.status,
+            transactionId: input.transactionId,
+            updatedAt: timestamp,
+          };
+
+      setRecurringOccurrences((current) =>
+        existing
+          ? current.map((item) => (item.id === record.id ? record : item))
+          : [...current, record],
+      );
+      await saveRecurringOccurrence(record);
+
+      return record;
+    },
+    [recurringOccurrences],
+  );
 
   const addPerson = useCallback(async (input: PersonInput) => {
     const timestamp = nowIso();
@@ -504,6 +625,58 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [transactions],
   );
 
+  const skipRecurringOccurrence = useCallback(
+    async (input: { occurrenceDate: string; ruleId: string }) => {
+      await saveOccurrenceStatus({
+        ...input,
+        status: "skipped",
+      });
+    },
+    [saveOccurrenceStatus],
+  );
+
+  const markRecurringOccurrencePaid = useCallback(
+    async (input: { occurrenceDate: string; ruleId: string }) => {
+      const rule = recurringRules.find((item) => item.id === input.ruleId);
+
+      if (!rule) {
+        return;
+      }
+
+      const timestamp = nowIso();
+      const transaction: Transaction = {
+        amount: rule.amount,
+        categoryId: rule.categoryId,
+        createdAt: timestamp,
+        currency: rule.currency,
+        date: input.occurrenceDate,
+        id: createId("txn"),
+        notes: rule.notes || undefined,
+        photos: [],
+        sourceId: rule.sourceId,
+        tags: Array.from(
+          new Set([
+            ...rule.tags,
+            "recurring",
+            ...(rule.subscription ? ["subscription"] : []),
+          ]),
+        ),
+        title: rule.title,
+        type: rule.transactionType,
+        updatedAt: timestamp,
+      };
+
+      setTransactions((current) => [...current, transaction]);
+      await saveTransaction(transaction);
+      await saveOccurrenceStatus({
+        ...input,
+        status: "paid",
+        transactionId: transaction.id,
+      });
+    },
+    [recurringRules, saveOccurrenceStatus],
+  );
+
   const addCoverExpense = useCallback(async (input: CoverExpenseInput) => {
     const timestamp = nowIso();
     const { participants, ...coverInput } = input;
@@ -663,6 +836,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addCategory,
       addCoverExpense,
       addPerson,
+      addRecurringRule,
       addSource,
       addTransaction,
       bulkDeleteTransactions,
@@ -677,22 +851,28 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteCategory,
       deleteCoverExpense,
       deletePerson,
+      deleteRecurringRule,
       deleteSource,
       deleteTransaction,
       error,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
+      markRecurringOccurrencePaid,
       people,
       refresh,
+      recurringOccurrences,
+      recurringRules,
       seedCategories,
       settleCoverParticipant,
       settings,
+      skipRecurringOccurrence,
       setupFirstRun,
       sources,
       transactions,
       updateBudget,
       updateCategory,
       updatePerson,
+      updateRecurringRule,
       updateSettings,
       updateSource,
       updateTransaction,
@@ -702,6 +882,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addCategory,
       addCoverExpense,
       addPerson,
+      addRecurringRule,
       addSource,
       addTransaction,
       bulkDeleteTransactions,
@@ -716,21 +897,27 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteCategory,
       deleteCoverExpense,
       deletePerson,
+      deleteRecurringRule,
       deleteSource,
       deleteTransaction,
       error,
       isLoading,
+      markRecurringOccurrencePaid,
       people,
       refresh,
+      recurringOccurrences,
+      recurringRules,
       seedCategories,
       settleCoverParticipant,
       settings,
+      skipRecurringOccurrence,
       setupFirstRun,
       sources,
       transactions,
       updateBudget,
       updateCategory,
       updatePerson,
+      updateRecurringRule,
       updateSettings,
       updateSource,
       updateTransaction,
