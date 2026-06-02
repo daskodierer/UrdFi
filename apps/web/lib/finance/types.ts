@@ -152,6 +152,22 @@ export interface CoverSettlement {
   updatedAt: string;
 }
 
+export type BudgetScope = "total" | "source";
+export type BudgetCoverMode = "full-paid" | "my-share";
+
+export interface Budget {
+  id: string;
+  name: string;
+  monthlyLimit: number;
+  currency: string;
+  scope: BudgetScope;
+  sourceId?: string;
+  coverMode: BudgetCoverMode;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface FinanceSettings {
   primaryCurrency: string;
   themeMode: ThemeMode;
@@ -171,6 +187,7 @@ export interface FinanceSnapshot {
   coverExpenses: CoverExpense[];
   coverParticipants: CoverParticipant[];
   coverSettlements: CoverSettlement[];
+  budgets: Budget[];
 }
 
 export type SourceInput = Omit<
@@ -219,3 +236,5 @@ export type CoverSettlementInput = Omit<
   | "createdAt"
   | "updatedAt"
 >;
+
+export type BudgetInput = Omit<Budget, "id" | "createdAt" | "updatedAt">;

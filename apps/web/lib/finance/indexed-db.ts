@@ -3,6 +3,7 @@ import {
   createStarterCategories,
 } from "@/lib/finance/defaults";
 import type {
+  Budget,
   Category,
   CategoryRule,
   CoverExpense,
@@ -17,7 +18,7 @@ import type {
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const SETTINGS_KEY = "settings";
 
 type StoreName =
@@ -30,6 +31,7 @@ type StoreName =
   | "coverExpenses"
   | "coverParticipants"
   | "coverSettlements"
+  | "budgets"
   | "receiptScans"
   | "receiptImages";
 type SettingsRecord = {
@@ -89,6 +91,10 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("coverSettlements")) {
         db.createObjectStore("coverSettlements", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("budgets")) {
+        db.createObjectStore("budgets", { keyPath: "id" });
       }
 
       if (!db.objectStoreNames.contains("receiptScans")) {
@@ -177,6 +183,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
       coverExpenses: [],
       coverParticipants: [],
       coverSettlements: [],
+      budgets: [],
       people: [],
       settings: DEFAULT_SETTINGS,
       sources: [],
@@ -194,6 +201,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     coverExpenses,
     coverParticipants,
     coverSettlements,
+    budgets,
   ] = await Promise.all([
     readSettings(),
     getAll<Source>("sources"),
@@ -204,9 +212,11 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
     getAll<CoverExpense>("coverExpenses"),
     getAll<CoverParticipant>("coverParticipants"),
     getAll<CoverSettlement>("coverSettlements"),
+    getAll<Budget>("budgets"),
   ]);
 
   return {
+    budgets,
     categoryRules,
     categories,
     coverExpenses,
@@ -288,6 +298,14 @@ export async function saveCoverSettlement(settlement: CoverSettlement) {
 
 export async function deleteCoverSettlementRecord(id: string) {
   await remove("coverSettlements", id);
+}
+
+export async function saveBudget(budget: Budget) {
+  await put<Budget>("budgets", budget);
+}
+
+export async function deleteBudgetRecord(id: string) {
+  await remove("budgets", id);
 }
 
 export async function saveReceiptScan(scan: ReceiptScan) {

@@ -17,6 +17,7 @@ import {
   createStarterCategories,
 } from "@/lib/finance/defaults";
 import {
+  deleteBudgetRecord,
   deleteCoverExpenseRecord,
   deleteCoverParticipantRecord,
   deleteCoverSettlementRecord,
@@ -25,6 +26,7 @@ import {
   deleteSourceRecord,
   deleteTransactionRecord,
   loadFinanceSnapshot,
+  saveBudget,
   saveCategories,
   saveCategory,
   saveCategoryRule,
@@ -37,6 +39,8 @@ import {
   saveTransaction,
 } from "@/lib/finance/indexed-db";
 import type {
+  Budget,
+  BudgetInput,
   Category,
   CategoryInput,
   CategoryRule,
@@ -62,6 +66,7 @@ type FirstRunInput = {
 };
 
 type FinanceContextValue = {
+  addBudget: (input: BudgetInput) => Promise<void>;
   addCategory: (input: CategoryInput) => Promise<void>;
   addCoverExpense: (input: CoverExpenseInput) => Promise<void>;
   addPerson: (input: PersonInput) => Promise<void>;
@@ -70,6 +75,7 @@ type FinanceContextValue = {
     input: TransactionInput,
     options?: { learnCategory?: boolean },
   ) => Promise<Transaction>;
+  budgets: Budget[];
   categories: Category[];
   categoryRules: CategoryRule[];
   coverExpenses: CoverExpense[];
@@ -80,6 +86,7 @@ type FinanceContextValue = {
     ids: string[],
     patch: TransactionPatch,
   ) => Promise<void>;
+  deleteBudget: (id: string) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   deleteCoverExpense: (id: string) => Promise<void>;
   deletePerson: (id: string) => Promise<void>;
@@ -96,6 +103,7 @@ type FinanceContextValue = {
   setupFirstRun: (input: FirstRunInput) => Promise<void>;
   sources: Source[];
   transactions: Transaction[];
+  updateBudget: (id: string, input: BudgetInput) => Promise<void>;
   updateCategory: (id: string, input: CategoryInput) => Promise<void>;
   updatePerson: (id: string, input: PersonInput) => Promise<void>;
   updateSettings: (settings: Partial<FinanceSettings>) => Promise<void>;
@@ -127,6 +135,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [coverExpenses, setCoverExpenses] = useState<CoverExpense[]>([]);
   const [coverParticipants, setCoverParticipants] = useState<CoverParticipant[]>(
@@ -149,6 +158,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setCategories(snapshot.categories);
       setTransactions(snapshot.transactions);
       setCategoryRules(snapshot.categoryRules);
+      setBudgets(snapshot.budgets);
       setPeople(snapshot.people);
       setCoverExpenses(snapshot.coverExpenses);
       setCoverParticipants(snapshot.coverParticipants);
@@ -272,6 +282,46 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const deleteCategory = useCallback(async (id: string) => {
     setCategories((current) => current.filter((category) => category.id !== id));
     await deleteCategoryRecord(id);
+  }, []);
+
+  const addBudget = useCallback(async (input: BudgetInput) => {
+    const timestamp = nowIso();
+    const budget: Budget = {
+      ...input,
+      createdAt: timestamp,
+      id: createId("budget"),
+      updatedAt: timestamp,
+    };
+
+    setBudgets((current) => [...current, budget]);
+    await saveBudget(budget);
+  }, []);
+
+  const updateBudget = useCallback(
+    async (id: string, input: BudgetInput) => {
+      const existing = budgets.find((budget) => budget.id === id);
+
+      if (!existing) {
+        return;
+      }
+
+      const next: Budget = {
+        ...existing,
+        ...input,
+        updatedAt: nowIso(),
+      };
+
+      setBudgets((current) =>
+        current.map((budget) => (budget.id === id ? next : budget)),
+      );
+      await saveBudget(next);
+    },
+    [budgets],
+  );
+
+  const deleteBudget = useCallback(async (id: string) => {
+    setBudgets((current) => current.filter((budget) => budget.id !== id));
+    await deleteBudgetRecord(id);
   }, []);
 
   const addPerson = useCallback(async (input: PersonInput) => {
@@ -609,6 +659,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<FinanceContextValue>(
     () => ({
+      addBudget,
       addCategory,
       addCoverExpense,
       addPerson,
@@ -616,11 +667,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addTransaction,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
+      budgets,
       categories,
       categoryRules,
       coverExpenses,
       coverParticipants,
       coverSettlements,
+      deleteBudget,
       deleteCategory,
       deleteCoverExpense,
       deletePerson,
@@ -637,6 +690,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setupFirstRun,
       sources,
       transactions,
+      updateBudget,
       updateCategory,
       updatePerson,
       updateSettings,
@@ -644,6 +698,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       updateTransaction,
     }),
     [
+      addBudget,
       addCategory,
       addCoverExpense,
       addPerson,
@@ -651,11 +706,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addTransaction,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
+      budgets,
       categories,
       categoryRules,
       coverExpenses,
       coverParticipants,
       coverSettlements,
+      deleteBudget,
       deleteCategory,
       deleteCoverExpense,
       deletePerson,
@@ -671,6 +728,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setupFirstRun,
       sources,
       transactions,
+      updateBudget,
       updateCategory,
       updatePerson,
       updateSettings,
