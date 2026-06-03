@@ -15,6 +15,7 @@ import {
 export const DEFAULT_SETTINGS: FinanceSettings = {
   accentColor: "#0f766e",
   appLock: null,
+  autoBackup: null,
   firstRunComplete: false,
   primaryCurrency: "USD",
   receiptOcrApiKey: DEFAULT_GEMINI_API_KEY,

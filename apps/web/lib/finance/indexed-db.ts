@@ -21,12 +21,13 @@ import type {
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
 
 const DB_NAME = "urdfi";
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const SETTINGS_KEY = "settings";
+const AUTO_BACKUP_DIRECTORY_KEY = "autoBackupDirectory";
 
-// Stamped into exports so an import can refuse a backup from an incompatible
-// on-disk schema (there is no cross-version migration framework yet).
-export const FINANCE_SCHEMA_VERSION = DB_VERSION;
+// Stamped into backups. It changes only when the portable snapshot shape is
+// incompatible, not when device-local stores such as file handles are added.
+export const FINANCE_SCHEMA_VERSION = 6;
 
 type StoreName =
   | "settings"
@@ -43,10 +44,15 @@ type StoreName =
   | "recurringRules"
   | "recurringOccurrences"
   | "receiptScans"
-  | "receiptImages";
+  | "receiptImages"
+  | "fileHandles";
 type SettingsRecord = {
   key: typeof SETTINGS_KEY;
   value: FinanceSettings;
+};
+type FileHandleRecord = {
+  key: typeof AUTO_BACKUP_DIRECTORY_KEY;
+  value: FileSystemDirectoryHandle;
 };
 
 function isBrowser() {
@@ -125,6 +131,10 @@ function openDatabase() {
 
       if (!db.objectStoreNames.contains("receiptImages")) {
         db.createObjectStore("receiptImages", { keyPath: "id" });
+      }
+
+      if (!db.objectStoreNames.contains("fileHandles")) {
+        db.createObjectStore("fileHandles", { keyPath: "key" });
       }
     });
 
@@ -374,7 +384,45 @@ export async function saveReceiptImages(images: ReceiptImage[]) {
   await Promise.all(images.map((image) => put<ReceiptImage>("receiptImages", image)));
 }
 
-const DATA_STORES: StoreName[] = [
+export async function loadAutoBackupDirectory() {
+  if (!isBrowser()) {
+    return null;
+  }
+
+  const db = await openDatabase();
+
+  try {
+    const record = await requestToPromise<FileHandleRecord | undefined>(
+      db
+        .transaction("fileHandles", "readonly")
+        .objectStore("fileHandles")
+        .get(AUTO_BACKUP_DIRECTORY_KEY),
+    );
+
+    return record?.value ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveAutoBackupDirectory(
+  value: FileSystemDirectoryHandle,
+) {
+  await put<FileHandleRecord>("fileHandles", {
+    key: AUTO_BACKUP_DIRECTORY_KEY,
+    value,
+  });
+}
+
+export async function clearAutoBackupDirectory() {
+  if (!isBrowser()) {
+    return;
+  }
+
+  await remove("fileHandles", AUTO_BACKUP_DIRECTORY_KEY);
+}
+
+const SNAPSHOT_STORES: StoreName[] = [
   "settings",
   "sources",
   "categories",
@@ -391,6 +439,7 @@ const DATA_STORES: StoreName[] = [
   "receiptScans",
   "receiptImages",
 ];
+const CLEAR_STORES: StoreName[] = [...SNAPSHOT_STORES, "fileHandles"];
 
 function transactionDone(tx: IDBTransaction) {
   return new Promise<void>((resolve, reject) => {
@@ -408,9 +457,9 @@ export async function clearAllData() {
   const db = await openDatabase();
 
   try {
-    const tx = db.transaction(DATA_STORES, "readwrite");
+    const tx = db.transaction(CLEAR_STORES, "readwrite");
 
-    for (const store of DATA_STORES) {
+    for (const store of CLEAR_STORES) {
       tx.objectStore(store).clear();
     }
 
@@ -432,9 +481,9 @@ export async function replaceAllData(snapshot: FinanceSnapshot) {
   const db = await openDatabase();
 
   try {
-    const tx = db.transaction(DATA_STORES, "readwrite");
+    const tx = db.transaction(SNAPSHOT_STORES, "readwrite");
 
-    for (const store of DATA_STORES) {
+    for (const store of SNAPSHOT_STORES) {
       tx.objectStore(store).clear();
     }
 

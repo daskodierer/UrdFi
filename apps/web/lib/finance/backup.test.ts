@@ -33,6 +33,11 @@ function snapshot(): FinanceSnapshot {
         },
         updatedAt: "2026-06-03T00:00:00.000Z",
       },
+      autoBackup: {
+        enabled: true,
+        folderName: "Documents",
+        updatedAt: "2026-06-03T00:00:00.000Z",
+      },
       firstRunComplete: true,
       primaryCurrency: "USD",
       receiptOcrApiKey: "secret-key",
@@ -55,9 +60,11 @@ describe("backup", () => {
     expect(backup.app).toBe(BACKUP_APP);
     expect(backup.schemaVersion).toBe(6);
     expect(backup.data.settings.appLock).toBe(null);
+    expect(backup.data.settings.autoBackup).toBe(null);
     expect(backup.data.settings.receiptOcrApiKey).toBe("");
     // the source snapshot must not be mutated
     expect(snapshot().settings.appLock === null).toBe(false);
+    expect(snapshot().settings.autoBackup === null).toBe(false);
     expect(snapshot().settings.receiptOcrApiKey).toBe("secret-key");
   });
 

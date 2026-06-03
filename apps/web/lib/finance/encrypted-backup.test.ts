@@ -24,6 +24,7 @@ function snapshot(): FinanceSnapshot {
     settings: {
       accentColor: "#0f766e",
       appLock: null,
+      autoBackup: null,
       firstRunComplete: true,
       primaryCurrency: "USD",
       receiptOcrApiKey: "",

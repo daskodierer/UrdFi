@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { hexToHslTriplet } from "@/lib/colors";
+import { writeAutoBackupFile } from "@/lib/finance/auto-backup";
 import { normalizeRuleText } from "@/lib/finance/auto-categorize";
 import {
   DEFAULT_SETTINGS,
@@ -31,6 +32,7 @@ import {
   FINANCE_SCHEMA_VERSION,
   loadFinanceSettings,
   loadFinanceSnapshot,
+  loadAutoBackupDirectory,
   replaceAllData,
   saveBudget,
   saveCategories,
@@ -100,6 +102,7 @@ type FinanceContextValue = {
     options?: { learnCategory?: boolean },
   ) => Promise<Transaction>;
   appLockError: string | null;
+  autoBackupStatus: string | null;
   budgets: Budget[];
   categories: Category[];
   categoryRules: CategoryRule[];
@@ -142,6 +145,9 @@ type FinanceContextValue = {
     baseCurrency: string;
     quoteCurrency: string;
   }) => Promise<FxRate | undefined>;
+  runAutoBackup: (
+    options?: { requestPermission?: boolean },
+  ) => Promise<{ error?: string; ok: boolean }>;
   recurringOccurrences: RecurringOccurrenceRecord[];
   recurringRules: RecurringRule[];
   seedCategories: () => Promise<void>;
@@ -212,6 +218,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [appLockError, setAppLockError] = useState<string | null>(null);
+  const [autoBackupStatus, setAutoBackupStatus] = useState<string | null>(null);
   const [isAppUnlocked, setIsAppUnlocked] = useState(false);
 
   const clearSensitiveState = useCallback(() => {
@@ -401,6 +408,62 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [buildSnapshot],
   );
 
+  const runAutoBackup = useCallback(
+    async (options?: { requestPermission?: boolean }) => {
+      if (!settings.autoBackup?.enabled) {
+        return { error: "Auto-backup is off.", ok: false };
+      }
+
+      if (isAppLocked) {
+        return { error: "Unlock UrdFi before backing up.", ok: false };
+      }
+
+      const directory = await loadAutoBackupDirectory();
+
+      if (!directory) {
+        return { error: "Choose a backup folder.", ok: false };
+      }
+
+      try {
+        await writeAutoBackupFile({
+          backup: exportBackup(),
+          directory,
+          requestPermission: options?.requestPermission,
+        });
+
+        setAutoBackupStatus(`Saved ${nowIso().slice(0, 19).replace("T", " ")}`);
+        return { ok: true };
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Auto-backup could not be written.";
+
+        setAutoBackupStatus(message);
+        return { error: message, ok: false };
+      }
+    },
+    [exportBackup, isAppLocked, settings.autoBackup?.enabled],
+  );
+
+  useEffect(() => {
+    if (!settings.autoBackup?.enabled || isLoading || isAppLocked) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      void runAutoBackup();
+    }, 2500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [
+    exportBackup,
+    isAppLocked,
+    isLoading,
+    runAutoBackup,
+    settings.autoBackup?.enabled,
+  ]);
+
   const importBackup = useCallback(
     async (backup: UrdfiBackup) => {
       if (backup.schemaVersion !== FINANCE_SCHEMA_VERSION) {
@@ -419,6 +482,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           settings: {
             ...backup.data.settings,
             appLock: settings.appLock,
+            autoBackup: settings.autoBackup,
             receiptOcrApiKey: settings.receiptOcrApiKey,
           },
         });
@@ -435,7 +499,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
       return { ok: true };
     },
-    [refresh, settings.appLock, settings.receiptOcrApiKey],
+    [refresh, settings.appLock, settings.autoBackup, settings.receiptOcrApiKey],
   );
 
   const wipeAll = useCallback(async () => {
@@ -1225,6 +1289,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addSource,
       addTransaction,
       appLockError,
+      autoBackupStatus,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
       budgets,
@@ -1254,6 +1319,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       people,
       refresh,
       refreshFxRate,
+      runAutoBackup,
       recurringOccurrences,
       recurringRules,
       seedCategories,
@@ -1284,6 +1350,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addSource,
       addTransaction,
       appLockError,
+      autoBackupStatus,
       bulkDeleteTransactions,
       bulkUpdateTransactions,
       budgets,
@@ -1312,6 +1379,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       people,
       refresh,
       refreshFxRate,
+      runAutoBackup,
       recurringOccurrences,
       recurringRules,
       seedCategories,

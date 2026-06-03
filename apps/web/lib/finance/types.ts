@@ -36,6 +36,12 @@ export interface AppLockSettings {
   updatedAt: string;
 }
 
+export interface AutoBackupSettings {
+  enabled: boolean;
+  folderName: string;
+  updatedAt: string;
+}
+
 export type SourceIcon =
   | "wallet"
   | "landmark"
@@ -249,6 +255,7 @@ export interface RecurringOccurrenceRecord {
 
 export interface FinanceSettings {
   appLock: AppLockSettings | null;
+  autoBackup: AutoBackupSettings | null;
   primaryCurrency: string;
   themeMode: ThemeMode;
   accentColor: string;

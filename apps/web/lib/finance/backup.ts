@@ -36,6 +36,7 @@ export function createBackup(input: {
   const settings = {
     ...input.snapshot.settings,
     appLock: null,
+    autoBackup: null,
     receiptOcrApiKey: "",
   };
 

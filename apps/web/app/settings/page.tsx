@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Download,
+  FolderOpen,
   KeyRound,
   Lock,
   Moon,
@@ -35,6 +36,12 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ACCENT_SWATCHES } from "@/lib/colors";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
+import {
+  AUTO_BACKUP_FILE_NAME,
+  isAutoBackupSupported,
+  pickAutoBackupDirectory,
+  writeAutoBackupFile,
+} from "@/lib/finance/auto-backup";
 import { parseBackup, serializeBackup } from "@/lib/finance/backup";
 import {
   createEncryptedBackup,
@@ -52,6 +59,10 @@ import {
   type TransactionCsvMapping,
 } from "@/lib/finance/transaction-csv";
 import type { FinanceSettings, ThemeMode } from "@/lib/finance/types";
+import {
+  clearAutoBackupDirectory,
+  saveAutoBackupDirectory,
+} from "@/lib/finance/indexed-db";
 import {
   DEFAULT_GEMINI_API_KEY,
   DEFAULT_RECEIPT_OCR_MODEL,
@@ -374,12 +385,15 @@ function downloadTextFile(input: {
 function DataControls() {
   const {
     addTransaction,
+    autoBackupStatus,
     categories,
     exportBackup,
     importBackup,
+    runAutoBackup,
     settings,
     sources,
     transactions,
+    updateSettings,
     wipeAll,
   } = useFinance();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -452,6 +466,59 @@ function DataControls() {
       type: "text/csv",
     });
     setStatus("Transaction CSV downloaded.");
+  }
+
+  async function chooseAutoBackupFolder() {
+    if (!isAutoBackupSupported()) {
+      setStatus("Folder backup is not supported in this browser.");
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `Auto-backup writes plain JSON to ${AUTO_BACKUP_FILE_NAME} in the selected folder. Continue?`,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const directory = await pickAutoBackupDirectory();
+      const timestamp = new Date().toISOString();
+
+      await writeAutoBackupFile({
+        backup: exportBackup(),
+        directory,
+        requestPermission: true,
+      });
+      await saveAutoBackupDirectory(directory);
+      await updateSettings({
+        autoBackup: {
+          enabled: true,
+          folderName: directory.name,
+          updatedAt: timestamp,
+        },
+      });
+      setStatus("Auto-backup folder saved.");
+    } catch (error) {
+      setStatus(
+        error instanceof Error
+          ? error.message
+          : "Auto-backup folder could not be saved.",
+      );
+    }
+  }
+
+  async function runFolderBackupNow() {
+    const result = await runAutoBackup({ requestPermission: true });
+
+    setStatus(result.ok ? "Auto-backup written." : result.error ?? null);
+  }
+
+  async function disableAutoBackup() {
+    await clearAutoBackupDirectory();
+    await updateSettings({ autoBackup: null });
+    setStatus("Auto-backup disabled.");
   }
 
   async function onImportFile(event: ChangeEvent<HTMLInputElement>) {
@@ -728,6 +795,49 @@ function DataControls() {
             </div>
           </div>
         ) : null}
+      </div>
+
+      <div className="space-y-3 rounded-md border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <Label>Folder auto-backup</Label>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {settings.autoBackup?.enabled
+                ? `Writing ${AUTO_BACKUP_FILE_NAME} to ${settings.autoBackup.folderName}`
+                : "Off for this browser"}
+            </p>
+          </div>
+          <Badge>{settings.autoBackup?.enabled ? "Enabled" : "Off"}</Badge>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={chooseAutoBackupFolder}
+            type="button"
+            variant="outline"
+          >
+            <FolderOpen aria-hidden="true" className="h-4 w-4" />
+            Choose folder
+          </Button>
+          <Button
+            disabled={!settings.autoBackup?.enabled}
+            onClick={runFolderBackupNow}
+            type="button"
+            variant="outline"
+          >
+            <Download aria-hidden="true" className="h-4 w-4" />
+            Back up now
+          </Button>
+          <Button
+            disabled={!settings.autoBackup?.enabled}
+            onClick={disableAutoBackup}
+            type="button"
+            variant="outline"
+          >
+            <Trash2 aria-hidden="true" className="h-4 w-4" />
+            Disable
+          </Button>
+        </div>
+        {autoBackupStatus ? <Badge>{autoBackupStatus}</Badge> : null}
       </div>
 
       <div className="space-y-2 rounded-md border border-destructive/40 p-3">
