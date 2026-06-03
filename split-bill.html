@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>EquiSplit - Multi-Receipt Smart Scanner</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { 
+            font-family: 'Plus Jakarta Sans', sans-serif; 
+            -webkit-tap-highlight-color: transparent; 
+        }
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .slide-up { animation: slideUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .fade-in { animation: fadeIn 0.3s ease-out forwards; }
+        @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes toastIn { from { opacity: 0; transform: translate(-50%, 20px) scale(0.95); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+        html { scrollbar-gutter: stable; }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-950 min-h-screen max-w-md mx-auto shadow-2xl relative border-x border-slate-200/60 flex flex-col">
+
+    <div id="app" class="pb-36 flex-1 flex flex-col"></div>
+    <div id="toast-container" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] w-full max-w-xs pointer-events-none"></div>
+
+    <script type="module">
+        // --- API CONFIGURATION ---
+        const apiKey = ""; // Injected automatically at runtime
+
+        const CONFIG = {
+            MODEL_NAME: "gemini-3.1-flash-lite", 
+            DEFAULT_CURRENCY: "IDR",
+            SYSTEM_PROMPT: `
+            You are an advanced digital receipt parsing engine. Analyze the provided receipt image and extract:
+            1. Items: Name, price (representing the original gross/base line total), quantity, and discount (the specific discount amount applied directly to this line item).
+            2. Metadata: Grand Total, Merchant Name, Date (DD/MM), Time (HH:MM if available), Subtotal, Tax, Service Charge, Discount (representing ONLY global/order-level discounts, NOT line-item discounts).
+            3. Currency (ISO code, default IDR).
+            
+            CRITICAL EXTRACTION & DISCOUNT RULES:
+            - **price MUST BE ORIGINAL BASE LINE TOTAL**: Set "price" to the original gross price of the item BEFORE any item-level discount is subtracted.
+            - **EXTRACT line-item discount**: If a line item has a specific discount applied directly below it (e.g., "15% - Clien... (Rp 7,500)" or "Discount: Rp 12,000"), extract this exact discount value in the item's "discount" field.
+            - For example: if "ARANCINI x1" has a base price of Rp 50.000 and a line-item discount of Rp 7.500 directly below it, extract: {"name": "ARANCINI", "price": 50000, "quantity": 1, "discount": 7500}.
+            - Extract QUANTITY. Default to 1 if not readable or unspecified.
+            - **EXCLUSIONS (DO NOT extract these as individual items):**
+              - Tax / VAT / PB1 / GST / Government Taxes
+              - Service Charge / Gratuity / Tips
+              - Rounding adjustments / Merged total modifiers
+              - Subtotal lines
+              - Discount details as individual item rows (they must be linked directly to their parent item's "discount" field)
+            - **INCLUSIONS (Do extract these):**
+              - Takeaway / Packaging / Bag fees
+              - Any physical/digital consumable product line item
+            - "Buy 1 Get 1" or "Free promo" items -> value price 0.
+            - Merchant Name: Use short/common clean name.
+            
+            Respond only in valid JSON matching this format:
+            {
+              "currency": "IDR",
+              "items": [{"name": "Item Description", "price": 50000, "quantity": 1, "discount": 7500}],
+              "metadata": { 
+                  "merchant": "Merchant Name",
+                  "date": "DD/MM", 
+                  "time": "HH:MM",
+                  "subtotal": 0,
+                  "tax": 0,
+                  "serviceCharge": 0,
+                  "discount": 0,
+                  "grandTotal": 0
+              }
+            }
+            `
+        };
+
+        // --- GLOBAL APP STATE ---
+        let state = {
+            step: 1,
+            members: [],
+            receiptData: null,
+            images: [],
+            isLoading: false,
+            error: null,
+            activeItemForModal: null, 
+            activeItemForEdit: null, 
+            activeBulkDiscountReceipt: null, // Holds receipt tag or 'ALL'
+            modalMode: 'parts', 
+            tempAssignments: {},
+            showReceiptsModal: false,
+            showPeopleModal: false,
+            rawResponses: [],
+            showDebug: false,
+            warningData: null,
+            scrollPos: 0
+        };
+
+        const STORAGE_KEY = "equisplit_state_v6";
+
+        // --- PERSISTENCE UTILITIES ---
+        function saveToStorage() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            } catch (e) {
+                console.warn("Storage sync failed", e);
+            }
+        }
+
+        function loadFromStorage() {
+            try {
+                const stored = localStorage.getItem(STORAGE_KEY);
+                if (stored) {
+                    const parsed = JSON.parse(stored);
+                    if (parsed && Array.isArray(parsed.members)) {
+                        state = { ...state, ...parsed, isLoading: false, error: null };
+                    }
+                }
+            } catch (e) {
+                console.warn("Restore storage failed", e);
+            }
+        }
+
+        window.resetApp = () => {
+            if (confirm("Are you sure you want to reset all data and start a new bill?")) {
+                localStorage.removeItem(STORAGE_KEY);
+                state = {
+                    step: 1,
+                    members: [],
+                    receiptData: null,
+                    images: [],
+                    isLoading: false,
+                    error: null,
+                    activeItemForModal: null, 
+                    activeItemForEdit: null, 
+                    activeBulkDiscountReceipt: null,
+                    modalMode: 'parts', 
+                    tempAssignments: {},
+                    showReceiptsModal: false,
+                    showPeopleModal: false,
+                    rawResponses: [],
+                    showDebug: false,
+                    warningData: null,
+                    scrollPos: 0
+                };
+                render();
+            }
+        };
+
+        // --- TOAST NOTIFICATION CONTROLLER ---
+        window.showToast = (msg, isError = false) => {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const toast = document.createElement('div');
+            toast.className = `p-3.5 mb-2 rounded-xl text-xs font-semibold shadow-lg pointer-events-auto flex items-center gap-2.5 animate-[toastIn_0.25s_cubic-bezier(0.16,1,0.3,1)_forwards] ${
+                isError 
+                ? 'bg-rose-500 text-white border border-rose-600' 
+                : 'bg-slate-900 text-white border border-slate-800'
+            }`;
+            
+            const icon = isError ? 'alert-triangle' : 'check-circle-2';
+            toast.innerHTML = `<i data-lucide="${icon}" class="w-4.5 h-4.5 shrink-0"></i> <span>${msg}</span>`;
+            container.appendChild(toast);
+            
+            if (window.lucide) window.lucide.createIcons();
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translate(-50%, -10px) scale(0.95)';
+                toast.style.transition = 'all 0.4s ease';
+                setTimeout(() => toast.remove(), 400);
+            }, 3000);
+        };
+
+        // --- EXPONENTIAL BACKOFF RETRY ---
+        async function fetchWithBackoff(url, options, retries = 5) {
+            let delay = 1000;
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.ok) {
+                        return await response.json();
+                    }
+                    if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+                        throw new Error("Rate limit or Server Error");
+                    }
+                    const errorJson = await response.json().catch(() => ({}));
+                    throw new Error(errorJson?.error?.message || `API error code ${response.status}`);
+                } catch (err) {
+                    if (i === retries - 1) throw err;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2; 
+                }
+            }
+        }
+
+        // --- RENDER CONTROLLER ---
+        function render() {
+            state.scrollPos = window.scrollY;
+            saveToStorage();
+
+            const app = document.getElementById('app');
+            app.innerHTML = '';
+            app.appendChild(createHeader());
+
+            const content = document.createElement('div');
+            content.className = "flex-1 flex flex-col";
+            if (state.step === 1) content.appendChild(renderSetup());
+            else if (state.step === 2) content.appendChild(renderScanner());
+            else if (state.step === 3) content.appendChild(renderSplitter());
+            else if (state.step === 4) content.appendChild(renderSummary());
+            app.appendChild(content);
+            
+            if (state.activeItemForModal !== null) app.appendChild(renderSplitModal());
+            if (state.activeItemForEdit !== null) app.appendChild(renderEditItemModal());
+            if (state.showReceiptsModal) app.appendChild(renderReceiptsModal());
+            if (state.activeBulkDiscountReceipt !== null) app.appendChild(renderBulkDiscountModal());
+            if (state.showPeopleModal) app.appendChild(renderPeopleModal());
+            if (state.showDebug) app.appendChild(renderDebugModal());
+            if (state.warningData) app.appendChild(renderWarningModal());
+
+            if (window.lucide) {
+                window.lucide.createIcons();
+            }
+
+            setTimeout(() => {
+                window.scrollTo(0, state.scrollPos);
+            }, 0);
+        }
+
+        // --- CORE UI COMPONENTS ---
+        function createHeader() {
+            const header = document.createElement('div');
+            header.className = "bg-white/95 border-b border-slate-100 p-4 sticky top-0 z-30 flex items-center justify-between glass-panel";
+            const backBtn = state.step > 1 ? `<button onclick="window.goBack()" class="p-2 -ml-2 text-slate-700 hover:bg-slate-100/80 rounded-full transition-all active:scale-90"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>` : '';
+            const debugBtn = state.receiptData ? `<button onclick="window.toggleDebug()" class="text-slate-400 hover:text-slate-700 p-2 transition-colors"><i data-lucide="terminal" class="w-5 h-5"></i></button>` : '';
+
+            header.innerHTML = `
+                <div class="flex items-center gap-2">
+                    ${backBtn}
+                    <div class="cursor-pointer" onclick="window.step=1; window.render();">
+                        <h1 class="font-extrabold text-lg text-slate-950 tracking-tight">Equi<span class="text-emerald-600">Split</span></h1>
+                    </div>
+                    <span class="text-[10px] font-bold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">v6.0</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    ${debugBtn}
+                    <button onclick="window.resetApp()" class="text-slate-400 hover:text-rose-600 p-2 transition-colors" title="Reset Data">
+                        <i data-lucide="rotate-ccw" class="w-4.5 h-4.5"></i>
+                    </button>
+                </div>
+            `;
+            return header;
+        }
+
+        function renderSetup() {
+            const container = document.createElement('div');
+            container.className = "p-5 flex-1 flex flex-col justify-between space-y-6 fade-in";
+            
+            const listHtml = state.members.map(m => `
+                <div class="bg-white border border-slate-200 pl-4 pr-2.5 py-2 rounded-2xl flex items-center justify-between gap-2 shadow-sm hover:border-slate-300 transition-colors">
+                    <span class="font-semibold text-slate-800 text-sm">${m.name}</span>
+                    <button onclick="window.removeMember(${m.id})" class="text-slate-400 hover:text-rose-500 p-1.5 hover:bg-rose-50 rounded-lg transition-all active:scale-95">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                </div>
+            `).join('');
+
+            container.innerHTML = `
+                <div class="space-y-6">
+                    <div class="space-y-1.5">
+                        <h2 class="text-2xl font-black text-slate-950">Add Members</h2>
+                        <p class="text-xs text-slate-500">Who is sharing this bill? Enter their names below.</p>
+                    </div>
+
+                    <div class="bg-slate-100/55 border border-slate-200/60 p-5 rounded-3xl space-y-4">
+                        <div class="flex gap-2">
+                            <input id="newMemberName" type="text" placeholder="e.g., Alice" 
+                                class="flex-1 px-4 py-3 text-sm bg-white border border-slate-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-medium"
+                                onkeydown="if(event.key === 'Enter') window.addMember()">
+                            <button onclick="window.addMember()" class="bg-slate-950 text-white p-3 rounded-2xl hover:bg-slate-800 flex items-center justify-center w-12 shadow-md active:scale-95 transition-all">
+                                <i data-lucide="plus" class="w-5 h-5"></i>
+                            </button>
+                        </div>
+                        
+                        ${state.members.length > 0 ? `
+                            <div class="grid grid-cols-2 gap-2 max-h-72 overflow-y-auto custom-scrollbar pr-1">
+                                ${listHtml}
+                            </div>
+                        ` : `
+                            <div class="text-center py-8 text-slate-400 flex flex-col items-center justify-center space-y-2">
+                                <div class="w-12 h-12 rounded-full bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-300">
+                                    <i data-lucide="users" class="w-5 h-5"></i>
+                                </div>
+                                <span class="text-xs font-medium">No members added yet</span>
+                            </div>
+                        `}
+                    </div>
+                </div>
+
+                <button onclick="window.nextStep()" ${state.members.length === 0 ? 'disabled' : ''} 
+                    class="w-full bg-slate-950 text-white py-4 rounded-2xl font-bold disabled:opacity-40 flex items-center justify-center gap-2 shadow-lg shadow-slate-200 transition-all hover:bg-slate-900 active:scale-95">
+                    Continue to Scan <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                </button>
+            `;
+            return container;
+        }
+
+        function renderScanner() {
+            const container = document.createElement('div');
+            container.className = "p-5 flex-1 flex flex-col justify-between space-y-6 fade-in";
+
+            const imagesHtml = state.images.map((img, i) => `
+                <div class="relative rounded-2xl overflow-hidden shadow-md aspect-square bg-slate-950 group border border-slate-200">
+                    <img src="${img}" class="w-full h-full object-cover opacity-90">
+                    <div class="absolute inset-0 bg-slate-950/40 flex items-center justify-center text-white text-[10px] font-extrabold opacity-0 group-hover:opacity-100 transition-opacity">Receipt ${i+1}</div>
+                    <button onclick="window.removeImage(${i})" class="absolute top-1.5 right-1.5 bg-slate-900/75 hover:bg-rose-600 text-white p-1.5 rounded-full backdrop-blur-md transition-all active:scale-90">
+                        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+            `).join('');
+
+            const addBtn = state.images.length < 5 ? `
+                <div onclick="document.getElementById('fileInput').click()" 
+                     class="border-2 border-dashed border-slate-200 rounded-2xl aspect-square flex flex-col items-center justify-center text-slate-500 bg-white hover:bg-slate-50 hover:border-emerald-500 cursor-pointer transition-all active:scale-95">
+                    <div class="w-9 h-9 rounded-full bg-emerald-50 flex items-center justify-center mb-1 text-emerald-600">
+                        <i data-lucide="plus" class="w-5 h-5"></i>
+                    </div>
+                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Add Image</span>
+                </div>` : '';
+
+            container.innerHTML = `
+                <div class="space-y-6">
+                    <div class="space-y-1.5">
+                        <h2 class="text-2xl font-black text-slate-950">Scan Receipts</h2>
+                        <p class="text-xs text-slate-500">Scan up to 5 receipts at once. AI will automatically parse items and applied discounts.</p>
+                    </div>
+
+                    ${state.images.length > 0 ? `
+                        <div class="grid grid-cols-3 gap-3">
+                            ${imagesHtml}
+                            ${addBtn}
+                        </div>
+                    ` : `
+                        <div onclick="document.getElementById('fileInput').click()" class="border-2 border-dashed border-slate-200 rounded-3xl h-64 flex flex-col items-center justify-center text-slate-500 bg-white hover:bg-slate-50/50 cursor-pointer transition-colors shadow-sm p-6 text-center">
+                            <div class="w-14 h-14 rounded-2xl bg-emerald-50 flex items-center justify-center mb-3 text-emerald-600">
+                                <i data-lucide="camera" class="w-7 h-7"></i>
+                            </div>
+                            <span class="font-bold text-slate-800 text-sm">Upload Receipt Photos</span>
+                            <span class="text-xs text-slate-400 mt-1 max-w-xs">Supports JPG, PNG formats up to 8MB. High resolution scans yield perfect results.</span>
+                        </div>
+                    `}
+
+                    <input id="fileInput" type="file" accept="image/*" multiple class="hidden" onchange="window.handleImageUpload(event)">
+                    
+                    ${state.error ? `<div class="bg-rose-50 text-rose-600 p-3 rounded-xl text-xs border border-rose-100 flex items-center gap-2.5 font-medium"><i data-lucide="alert-circle" class="w-4.5 h-4.5 shrink-0 text-rose-500"></i> ${state.error}</div>` : ''}
+                </div>
+
+                <div class="space-y-3">
+                    ${state.receiptData ? `
+                        <button onclick="window.nextStep()" class="w-full bg-slate-800 hover:bg-slate-900 text-white py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all active:scale-95">
+                            Skip to Splitter <i data-lucide="arrow-right" class="w-5 h-5"></i>
+                        </button>
+                    ` : ''}
+
+                    <button onclick="window.processReceipts()" ${state.images.length === 0 || state.isLoading ? 'disabled' : ''} 
+                        class="w-full bg-emerald-600 text-white py-4 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-100 transition-all hover:bg-emerald-700 active:scale-95 disabled:opacity-40 disabled:active:scale-100">
+                        ${state.isLoading ? 
+                            `<i data-lucide="loader" class="w-5 h-5 animate-spin"></i> Analyzing Receipts...` : 
+                            `<i data-lucide="scan" class="w-5 h-5"></i> Analyze Receipts Details`}
+                    </button>
+                </div>`;
+            return container;
+        }
+
+        function renderSplitter() {
+            const container = document.createElement('div');
+            container.className = "fade-in pb-56 flex-1 flex flex-col";
+            
+            const header = document.createElement('div');
+            header.className = "px-4 pt-4 pb-2.5 flex gap-2 overflow-x-auto glass-panel sticky top-[61px] z-10 border-b border-slate-100";
+            header.innerHTML = `
+                <button onclick="window.togglePeopleModal()" class="text-slate-700 text-xs font-bold bg-slate-100 px-3.5 py-2 rounded-full flex items-center gap-1.5 hover:bg-slate-200 active:scale-95 transition-all whitespace-nowrap"><i data-lucide="users" class="w-3.5 h-3.5 text-slate-500"></i> Members</button>
+                <button onclick="window.toggleReceiptsModal()" class="text-slate-700 text-xs font-bold bg-slate-100 px-3.5 py-2 rounded-full flex items-center gap-1.5 hover:bg-slate-200 active:scale-95 transition-all whitespace-nowrap"><i data-lucide="tag" class="w-3.5 h-3.5 text-slate-500"></i> Discounts</button>
+                <button onclick="window.addItem()" class="text-emerald-700 text-xs font-bold flex items-center gap-1.5 bg-emerald-50 px-3.5 py-2 rounded-full hover:bg-emerald-100 active:scale-95 transition-all whitespace-nowrap ml-auto"><i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Custom Item</button>
+            `;
+            container.appendChild(header);
+
+            const list = document.createElement('div');
+            list.className = "p-4 space-y-4";
+
+            state.receiptData.items.forEach(item => {
+                const memberButtons = state.members.map(m => {
+                    const isAssigned = !!item.assignments[m.id];
+                    return `<button onclick="window.toggleAssignment(${item.id}, ${m.id})" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${isAssigned ? 'bg-slate-900 text-white shadow-md scale-102 font-bold' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}">${m.name}</button>`;
+                }).join('');
+
+                const tagMatch = item.name.match(/^\[(.*?)\]/);
+                const tag = tagMatch ? tagMatch[1] : '';
+                const cleanName = item.name.replace(/^\[.*?\]\s*/, '');
+                
+                const rBadge = tag ? `<span class="text-[9px] uppercase bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg mr-2 font-bold border border-slate-200 tracking-wider">${tag}</span>` : '';
+                const qtyBadge = (item.quantity > 1) ? `<span class="bg-emerald-50 text-emerald-700 text-[10px] font-bold px-1.5 py-0.5 rounded-lg border border-emerald-100">x${item.quantity}</span>` : '';
+                const discountText = item.discount > 0 ? `<div class="text-[10px] text-rose-500 font-bold mt-1 inline-flex items-center gap-0.5 bg-rose-50 px-1.5 py-0.5 rounded-lg border border-rose-100">-${formatMoney(item.discount)} Discount</div>` : '';
+                const effectivePrice = Math.max(0, item.price - (item.discount || 0));
+
+                const itemEl = document.createElement('div');
+                itemEl.className = "bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden hover:border-slate-300 transition-colors";
+                itemEl.innerHTML = `
+                    <div class="p-4 flex justify-between items-start">
+                        <div class="flex-1 mr-2 cursor-pointer" onclick="window.openEditItem(${item.id})">
+                            <div class="flex items-center mb-1.5 flex-wrap gap-1">
+                                ${rBadge}
+                                <h3 class="font-bold text-slate-900 text-sm tracking-tight leading-tight mr-1">${cleanName}</h3>
+                                ${qtyBadge}
+                            </div>
+                            <div class="flex flex-col items-start">
+                                <span class="font-bold text-slate-800 text-sm border-b border-dotted border-slate-300 w-auto hover:text-emerald-600 hover:border-emerald-500 transition-colors">${formatMoney(effectivePrice)}</span>
+                                ${discountText}
+                            </div>
+                        </div>
+                        <div class="flex gap-2.5">
+                             <button onclick="window.openSplitModal(${item.id})" class="text-slate-700 text-xs font-bold bg-slate-50 px-3 py-1.5 rounded-xl hover:bg-slate-100 border border-slate-200 transition-all h-fit active:scale-95">Split</button>
+                             <button onclick="window.openEditItem(${item.id})" class="text-slate-300 hover:text-slate-600 mt-1.5 transition-colors"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        </div>
+                    </div>
+                    <div class="px-4 pb-4 flex flex-wrap gap-1.5 border-t border-slate-50 pt-3">${memberButtons}</div>
+                `;
+                list.appendChild(itemEl);
+            });
+            container.appendChild(list);
+
+            const footer = document.createElement('div');
+            footer.className = "fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200/80 p-5 shadow-[0_-10px_25px_-5px_rgba(0,0,0,0.08)] z-20 max-w-md mx-auto rounded-t-3xl glass-panel";
+            
+            const { rawSum, unassignedRawSum, receiptTotal, generalDiscount, finalSplitTotal } = calculateTotals();
+            const impliedTax = Math.max(0, receiptTotal - (rawSum + unassignedRawSum));
+            const hasUnassignedItems = unassignedRawSum > 0;
+
+            const receiptInputsHtml = (state.receiptData.metadata.receipts || []).map(r => `
+                <div class="flex justify-between items-center bg-slate-50 p-2 rounded-xl border border-slate-100">
+                    <label class="text-[9px] font-extrabold text-slate-500 uppercase tracking-wider">${r.tag} Real Total</label>
+                    <input type="number" inputmode="decimal" value="${r.grandTotal || 0}" data-tag="${r.tag}" oninput="window.handleReceiptTotalInput(this)" class="w-24 bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-extrabold text-right outline-none focus:ring-2 focus:ring-emerald-500 transition-shadow">
+                </div>
+            `).join('');
+
+            footer.innerHTML = `
+                <div class="grid grid-cols-2 gap-4 mb-5">
+                    <div class="flex flex-col">
+                        <div class="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider mb-2">Adjust Totals (incl tax)</div>
+                        <div class="max-h-24 overflow-y-auto custom-scrollbar pr-1 space-y-1.5">
+                            ${receiptInputsHtml}
+                        </div>
+                        <div class="text-[11px] text-slate-500 mt-3 border-t border-slate-100 pt-2 space-y-1">
+                            <div class="flex justify-between"><span>Distributed:</span> <span id="ui-net-items" class="font-bold text-slate-800">${formatMoney(rawSum)}</span></div>
+                            <div class="flex justify-between text-slate-500"><span>Tax & Service:</span> <span id="ui-fees-amount" class="font-bold">${formatMoney(impliedTax)}</span></div>
+                            ${hasUnassignedItems ? `
+                                <div class="flex justify-between text-amber-600 font-bold bg-amber-50 px-1 rounded">
+                                    <span>Unassigned:</span> 
+                                    <span id="ui-unassigned-amount">${formatMoney(unassignedRawSum)}</span>
+                                </div>` : ''}
+                        </div>
+                    </div>
+                    <div class="space-y-2.5 flex flex-col justify-between">
+                        <div>
+                            <label class="block text-[9px] font-extrabold text-rose-600 uppercase tracking-wider mb-1.5">Global Disc (-)</label>
+                            <input type="number" inputmode="decimal" value="${generalDiscount}" oninput="window.handleGeneralDiscountInput(this)" placeholder="0" class="w-full bg-rose-50 border border-rose-100 rounded-xl px-3 py-2 text-sm font-extrabold text-rose-600 text-right outline-none focus:ring-2 focus:ring-rose-500 transition-shadow">
+                        </div>
+                        <div class="text-right">
+                            <label class="block text-[9px] font-extrabold text-slate-400 uppercase tracking-wider">Final Total Due</label>
+                            <div class="text-xl font-black text-emerald-600 tracking-tight" id="ui-final-split">${formatMoney(finalSplitTotal)}</div>
+                        </div>
+                    </div>
+                </div>
+                <button onclick="window.validateAndNext()" class="w-full bg-emerald-600 text-white py-4 rounded-2xl font-bold text-sm shadow-emerald-200 shadow-lg hover:bg-emerald-700 active:scale-95 transition-all">Review Final Breakdown</button>
+            `;
+            container.appendChild(footer);
+            return container;
+        }
+
+        // --- MODERN RE-ENGINEERED MODALS ---
+
+        function renderEditItemModal() {
+            const item = state.receiptData.items.find(i => i.id === state.activeItemForEdit);
+            if (!item) return document.createElement('div');
+            
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4 backdrop-blur-sm fade-in";
+            
+            const receiptTags = (state.receiptData.metadata.receipts || []).map(r => r.tag);
+            const currentTagMatch = item.name.match(/^\[(.*?)\]/);
+            const currentTag = currentTagMatch ? currentTagMatch[1] : '';
+
+            const tagOptionsHtml = ['(No Tag)', ...receiptTags].map(tag => {
+                const value = tag === '(No Tag)' ? '' : tag;
+                const selected = currentTag === value ? 'selected' : '';
+                return `<option value="${value}" ${selected}>${tag}</option>`;
+            }).join('');
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden slide-up border border-slate-100">
+                    <div class="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
+                        <h3 class="font-bold text-slate-900 text-sm">Edit Line Item</h3>
+                        <button onclick="window.deleteItem(${item.id})" class="text-rose-500 text-xs font-bold hover:underline py-1 px-2.5 rounded-lg hover:bg-rose-50">Delete</button>
+                    </div>
+                    <div class="p-5 space-y-4">
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Associated Receipt Tag</label>
+                            <select id="editTag" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-xs outline-none focus:border-emerald-500">
+                                ${tagOptionsHtml}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Item Name</label>
+                            <input id="editName" type="text" value="${item.name.replace(/^\[.*?\]\s*/, '')}" class="w-full p-3 border border-slate-200 rounded-xl font-semibold text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Line Total (Price)</label>
+                                <input id="editPrice" type="number" inputmode="decimal" value="${item.price}" class="w-full p-3 border border-slate-200 rounded-xl font-semibold text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Quantity</label>
+                                <input id="editQty" type="number" inputmode="decimal" value="${item.quantity || 1}" class="w-full p-3 border border-slate-200 rounded-xl font-semibold text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">
+                            </div>
+                        </div>
+                        <div class="bg-rose-50/50 p-4 rounded-2xl border border-rose-100">
+                             <label class="block text-[10px] font-bold text-rose-800 uppercase tracking-wider mb-1.5">Direct Promo Item Discount</label>
+                             <div class="flex items-center gap-2">
+                                <span class="text-rose-600 font-bold text-sm">-</span>
+                                <input id="editDiscount" type="number" inputmode="decimal" value="${item.discount || 0}" placeholder="0" class="w-full p-2.5 border border-rose-200 rounded-xl font-bold text-sm text-rose-600 outline-none focus:border-rose-500 bg-white">
+                             </div>
+                             <p class="text-[9px] text-rose-500/80 mt-1.5 leading-tight">Applied exclusively to this item before general taxes are calculated.</p>
+                        </div>
+                    </div>
+                    <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-3">
+                        <button onclick="window.closeEditModal()" class="flex-1 py-3 text-slate-500 font-bold hover:bg-slate-100 rounded-xl text-xs">Cancel</button>
+                        <button onclick="window.saveEditItem()" class="flex-1 py-3 bg-slate-900 hover:bg-slate-850 text-white font-bold rounded-xl shadow-md text-xs">Save Changes</button>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderReceiptsModal() {
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4 backdrop-blur-sm fade-in";
+            
+            const receiptIndices = new Set();
+            state.receiptData.items.forEach(i => {
+                const m = i.name.match(/^\[(.*?)\]/);
+                if (m) receiptIndices.add(m[1]);
+            });
+            const rList = Array.from(receiptIndices).sort();
+
+            let receiptsHtml = rList.map(r => `
+                <div class="flex items-center justify-between p-3.5 bg-slate-50 rounded-2xl border border-slate-200/60">
+                    <span class="font-bold text-slate-800 text-sm">${r}</span>
+                    <button onclick="window.openBulkDiscountModal('${r}')" class="text-xs bg-white border border-slate-300 px-3 py-1.5 rounded-full font-bold hover:border-emerald-500 hover:text-emerald-600 transition-colors">Distribute promo</button>
+                </div>
+            `).join('');
+
+            if (rList.length === 0) receiptsHtml = `<div class="text-xs text-slate-400 italic p-6 text-center">No receipt tags active to assign bulk discounts.</div>`;
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden slide-up border border-slate-100">
+                    <div class="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
+                        <h3 class="font-bold text-slate-900 text-sm">Receipt Discount Tags</h3>
+                        <button onclick="window.toggleReceiptsModal()" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+                    </div>
+                    <div class="p-5 space-y-3">
+                        <p class="text-xs text-slate-500 mb-2 leading-relaxed">Select a receipt code to split its promo code discount proportionally among associated items.</p>
+                        ${receiptsHtml}
+                        <div class="border-t border-slate-100 my-3 pt-3">
+                             <div class="flex items-center justify-between p-3.5 bg-emerald-50 rounded-2xl border border-emerald-100">
+                                <span class="font-bold text-emerald-800 text-sm">All scanned items</span>
+                                <button onclick="window.openBulkDiscountModal('ALL')" class="text-xs bg-emerald-600 border border-emerald-500 text-white font-bold px-3 py-1.5 rounded-full hover:bg-emerald-700">Apply All</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderBulkDiscountModal() {
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/40 z-[60] flex items-center justify-center p-4 backdrop-blur-sm fade-in";
+            const targetName = state.activeBulkDiscountReceipt === 'ALL' ? 'ALL Scan Items' : `Receipt [${state.activeBulkDiscountReceipt}]`;
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden slide-up border border-slate-100">
+                    <div class="p-4 bg-slate-50 border-b border-slate-100">
+                        <h3 class="font-bold text-slate-950 text-sm">Distribute coupon discount</h3>
+                        <p class="text-xs text-slate-500 mt-0.5">Target group: ${targetName}</p>
+                    </div>
+                    <div class="p-5 space-y-4">
+                        <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total Promo Value to Distribute</label>
+                        <div class="relative flex items-center">
+                            <span class="absolute left-3.5 font-bold text-rose-500 text-lg">-</span>
+                            <input id="bulkDiscountInput" type="number" inputmode="decimal" placeholder="0" class="w-full pl-8 pr-4 py-3 border border-slate-200 rounded-xl font-black text-lg text-rose-600 outline-none focus:ring-2 focus:ring-emerald-500">
+                        </div>
+                        <p class="text-[10px] text-slate-400 leading-normal">This total discount will be computed & shared proportionally across matching products according to their prices.</p>
+                    </div>
+                    <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-3">
+                        <button onclick="window.closeBulkDiscountModal()" class="flex-1 py-3 text-slate-500 font-bold hover:bg-slate-100 rounded-xl text-xs">Cancel</button>
+                        <button onclick="window.applyBulkDiscount()" class="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-lg text-xs">Apply proportionally</button>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderSplitModal() {
+            const item = state.receiptData.items.find(i => i.id === state.activeItemForModal);
+            if (!item) return document.createElement('div');
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/45 z-50 flex items-end sm:items-center justify-center p-4 backdrop-blur-sm fade-in";
+            
+            const rows = state.members.map(m => {
+                const assignment = state.tempAssignments[m.id] || { value: 0 };
+                let inputHtml = state.modalMode === 'parts' 
+                    ? `<button onclick="window.adjustTempPart(${m.id}, -1)" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-extrabold text-slate-600 active:bg-slate-300 select-none">-</button>
+                       <span class="w-8 text-center font-extrabold text-sm">${assignment.value || 0}</span>
+                       <button onclick="window.adjustTempPart(${m.id}, 1)" class="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-100 flex items-center justify-center font-extrabold text-emerald-700 active:bg-emerald-200 select-none">+</button>`
+                    : `<input type="number" inputmode="decimal" value="${assignment.value || 0}" onchange="window.adjustTempAmount(${m.id}, this.value)" class="border border-slate-200 rounded-xl px-2.5 py-1.5 w-24 text-right font-bold text-xs outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">`;
+                return `<div class="flex items-center justify-between py-3 border-b border-slate-100 last:border-0"><span class="font-semibold text-slate-700 text-xs">${m.name}</span><div class="flex items-center gap-2">${inputHtml}</div></div>`;
+            }).join('');
+            
+            const effectivePrice = Math.max(0, item.price - (item.discount || 0));
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl slide-up border border-slate-100">
+                    <div class="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
+                        <div class="max-w-xs pr-2">
+                            <h3 class="font-extrabold text-slate-900 text-xs line-clamp-1">${item.name.replace(/^\[.*?\]\s*/, '')}</h3>
+                            <p class="text-[10px] text-slate-500 font-bold mt-0.5">Item price: ${formatMoney(effectivePrice)}</p>
+                        </div>
+                        <div class="flex bg-slate-200/70 rounded-full p-1 text-[10px] font-bold">
+                            <button onclick="window.setModalMode('parts')" class="px-3 py-1 rounded-full transition-all ${state.modalMode === 'parts' ? 'bg-white shadow text-emerald-600 font-bold' : 'text-slate-500'}">Weight shares</button>
+                            <button onclick="window.setModalMode('amount')" class="px-3 py-1 rounded-full transition-all ${state.modalMode === 'amount' ? 'bg-white shadow text-emerald-600 font-bold' : 'text-slate-500'}">Fixed cash</button>
+                        </div>
+                    </div>
+                    <div class="p-4 max-h-[35vh] overflow-y-auto custom-scrollbar">${rows}</div>
+                    <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-3">
+                        <button onclick="window.closeModal()" class="flex-1 py-3 font-bold text-slate-500 hover:bg-slate-100 rounded-xl text-xs">Cancel</button>
+                        <button onclick="window.saveModal()" class="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md text-xs">Save Configuration</button>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderPeopleModal() {
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/40 z-[55] flex items-center justify-center p-4 backdrop-blur-sm fade-in";
+            
+            const listHtml = state.members.map(m => `
+                <div class="bg-slate-100 border border-slate-200 pl-4 pr-2 py-1.5 rounded-full flex items-center justify-between gap-1 shadow-sm">
+                    <span class="font-bold text-slate-700 text-xs">${m.name}</span>
+                    <button onclick="window.removeMember(${m.id})" class="text-slate-400 hover:text-rose-500 p-1 rounded-full hover:bg-rose-100 transition-colors">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+            `).join('');
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden slide-up flex flex-col max-h-[85vh] border border-slate-100">
+                    <div class="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
+                        <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2"><i data-lucide="users" class="w-4.5 h-4.5 text-indigo-500"></i> Adjust Group</h3>
+                        <button onclick="window.togglePeopleModal()" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+                    </div>
+                    <div class="p-5 overflow-y-auto custom-scrollbar flex-1 space-y-4">
+                        <div class="flex gap-2">
+                            <input id="modalNewMemberName" type="text" placeholder="Add guest name..." 
+                                class="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                                onkeydown="if(event.key === 'Enter') window.addMemberFromModal()">
+                            <button onclick="window.addMemberFromModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 rounded-xl shadow-sm active:scale-95 transition-transform flex items-center justify-center">
+                                <i data-lucide="plus" class="w-4.5 h-4.5"></i>
+                            </button>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5">${listHtml || '<span class="text-xs text-slate-400 italic">No additional guests created.</span>'}</div>
+                    </div>
+                    <div class="p-4 bg-slate-50 border-t border-slate-100">
+                        <button onclick="window.togglePeopleModal()" class="w-full py-3 bg-slate-900 hover:bg-slate-850 text-white font-bold rounded-xl text-xs active:scale-95 transition-all shadow-md">Done</button>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderDebugModal() {
+             const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-950/80 z-[70] flex items-center justify-center p-6 backdrop-blur-sm fade-in";
+            let mathState = "Uncalculated State";
+            if (state.receiptData) {
+                const debugMath = calculateTotals();
+                mathState = JSON.stringify(debugMath, null, 2);
+            }
+            const rawResponseHtml = state.rawResponses.map((res, i) => `<div class="mb-3"><div class="text-[9px] text-slate-400 uppercase font-bold tracking-wider mb-1">Receipt ${i+1} Stream Output</div><div class="bg-slate-950 p-3 rounded-xl border border-slate-800 break-all font-mono text-[10px] text-slate-300 max-h-48 overflow-y-auto">${res.replace(/</g, '&lt;')}</div></div>`).join('');
+
+            modal.innerHTML = `
+                <div class="bg-slate-900 text-slate-200 w-full max-w-lg h-[80vh] rounded-3xl shadow-2xl flex flex-col slide-up overflow-hidden border border-slate-800">
+                    <div class="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-950">
+                        <h2 class="font-extrabold text-sm text-emerald-400 flex items-center gap-2"><i data-lucide="terminal" class="w-4.5 h-4.5"></i> Sandbox System Debug</h2>
+                        <button onclick="window.toggleDebug()"><i data-lucide="x" class="w-5 h-5 text-slate-400 hover:text-white"></i></button>
+                    </div>
+                    <div class="p-5 overflow-y-auto custom-scrollbar flex-1 space-y-5">
+                        <div>
+                            ${rawResponseHtml}
+                        </div>
+                        <div>
+                            <div class="font-bold text-[9px] text-slate-400 uppercase tracking-wider mb-1">Tax Calculation Math Trace</div>
+                            <pre class="bg-slate-950 p-3 rounded-xl border border-slate-800 overflow-x-auto text-[10px] text-amber-400 font-mono">${mathState}</pre>
+                        </div>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderWarningModal() {
+            const w = state.warningData;
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-950/60 z-[60] flex items-center justify-center p-6 backdrop-blur-sm fade-in";
+            let issuesHtml = '';
+            if (w.unassignedCount > 0) {
+                issuesHtml += `<div class="bg-amber-50 text-amber-800 border border-amber-100 p-3.5 rounded-2xl mb-2 text-xs font-semibold flex items-start gap-2.5">
+                    <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-500 shrink-0"></i>
+                    <span><strong>${w.unassignedCount} Unsplit Items:</strong> Some items have no assignees. They won't be charged to anyone.</span>
+                </div>`;
+            }
+            if (w.negativeFees) {
+                issuesHtml += `<div class="bg-rose-50 text-rose-800 border border-rose-100 p-3.5 rounded-2xl mb-2 text-xs font-semibold flex items-start gap-2.5">
+                    <i data-lucide="alert-octagon" class="w-5 h-5 text-rose-500 shrink-0"></i>
+                    <span><strong>Calculated Deficit:</strong> Sum of split items exceeds the Adjusted Grand Total. Check manually added items or discounts.</span>
+                </div>`;
+            }
+            
+            const impliedFees = Math.max(0, w.targetGrandTotal - (w.assignedSum + w.unassignedRawSum));
+            issuesHtml += `<div class="bg-slate-50 p-4 rounded-2xl text-[11px] mt-3 space-y-1.5 border border-slate-100 font-medium">
+                <div class="flex justify-between text-slate-500"><span>Split Items Total:</span> <strong class="text-slate-800 font-bold">${formatMoney(w.assignedSum)}</strong></div>
+                <div class="flex justify-between text-slate-500"><span>Unsplit Remaining:</span> <strong class="text-amber-700 font-bold">${formatMoney(w.unassignedRawSum)}</strong></div>
+                <div class="flex justify-between text-slate-500"><span>Adjusted Target Grand Total:</span> <strong class="text-slate-800 font-bold">${formatMoney(w.targetGrandTotal)}</strong></div>
+                <div class="flex justify-between text-slate-500 border-t border-slate-200 pt-2"><span>Implied Tax & Service Charges:</span> <span class="font-bold text-slate-700">${formatMoney(impliedFees)}</span></div>
+            </div>`;
+
+            modal.innerHTML = `
+                <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-6 slide-up border border-slate-100">
+                    <h2 class="font-extrabold text-lg text-slate-950 mb-3.5">Review validation errors</h2>
+                    ${issuesHtml}
+                    <div class="flex gap-3 mt-6">
+                        <button onclick="window.cancelWarning()" class="flex-1 py-3 text-slate-600 font-bold hover:bg-slate-50 rounded-2xl border border-slate-200 text-xs">Back</button>
+                        <button onclick="window.confirmWarning()" class="flex-1 py-3 bg-slate-950 hover:bg-slate-900 text-white font-bold rounded-2xl shadow-lg text-xs">Proceed Anyway</button>
+                    </div>
+                </div>`;
+            return modal;
+        }
+
+        function renderSummary() {
+            const { totals, finalSplitTotal, receiptTotal, generalDiscount } = calculateTotals();
+            const container = document.createElement('div');
+            container.className = "p-5 space-y-6 fade-in pb-28 flex-1 flex flex-col";
+            
+            const receiptsList = (state.receiptData.metadata.receipts || []).map(r => 
+                `<div class="text-[11px] text-slate-400 flex justify-between font-semibold">
+                    <span>${r.merchant} (${r.date}${r.time ? ' '+r.time : ''})</span>
+                    <span class="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded text-[10px]">${r.tag}</span>
+                </div>`
+            ).join('');
+
+            let summaryHtml = `<div class="bg-slate-950 text-white p-5 rounded-3xl shadow-xl space-y-4">`;
+            summaryHtml += `<div class="flex justify-between items-end"><span class="text-slate-400 text-[10px] font-bold uppercase tracking-wider">Shared Total Distributed</span><span class="text-2xl font-black tracking-tight text-emerald-400">${formatMoney(finalSplitTotal)}</span></div>`;
+            
+            summaryHtml += `<div class="space-y-1.5 mt-2 pt-3 border-t border-slate-800 text-xs font-semibold">`;
+            summaryHtml += `<div class="flex justify-between text-slate-400"><span>Combined Receipts Sum</span><span>${formatMoney(receiptTotal)}</span></div>`;
+            if (generalDiscount > 0) {
+                summaryHtml += `<div class="flex justify-between text-rose-400"><span>- Global Promotion Discount</span><span>${formatMoney(generalDiscount)}</span></div>`;
+            }
+            summaryHtml += `</div>`;
+            
+            if (receiptsList) {
+                summaryHtml += `<div class="mt-3 pt-3 border-t border-slate-800 space-y-2">${receiptsList}</div>`;
+            }
+            summaryHtml += `</div>`;
+
+            container.innerHTML = summaryHtml;
+            const list = document.createElement('div'); 
+            list.className = "grid gap-3 flex-1 overflow-y-auto";
+            
+            state.members.forEach(m => {
+                const myItems = state.receiptData.items.filter(i => i.assignments[m.id]);
+                const itemNames = myItems.map(i => i.name.replace(/^\[.*?\]\s*/, '')).slice(0, 2).join(", ") + (myItems.length > 2 ? "..." : "");
+                list.innerHTML += `
+                    <div class="bg-white border border-slate-200/80 p-4 rounded-2xl flex justify-between items-center shadow-sm">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-sm border border-emerald-100">
+                                ${m.name.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                                <div class="font-bold text-slate-900 text-sm tracking-tight">${m.name}</div>
+                                <div class="text-[10px] text-slate-400 font-medium line-clamp-1 mt-0.5">${itemNames || 'No items assigned'}</div>
+                            </div>
+                        </div>
+                        <div class="font-extrabold text-slate-900 text-sm">${formatMoney(totals[m.id])}</div>
+                    </div>`;
+            });
+            container.appendChild(list);
+            
+            const shareBlock = document.createElement('div');
+            shareBlock.className = "flex gap-3 fixed bottom-6 left-4 right-4 max-w-md mx-auto";
+            shareBlock.innerHTML = `
+                <button onclick="window.copyText('summary')" class="flex-1 bg-white border border-slate-200 text-slate-700 h-14 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 hover:bg-slate-50 transition-all active:scale-95 shadow-sm"><i data-lucide="copy" class="w-4 h-4"></i> Copy Summary</button>
+                <button onclick="window.copyText('details')" class="flex-1 bg-slate-950 hover:bg-slate-900 text-white h-14 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all active:scale-95 shadow-lg shadow-slate-200"><i data-lucide="share" class="w-4 h-4"></i> Copy Detailed Bill</button>
+            `;
+            container.appendChild(shareBlock);
+            return container;
+        }
+
+        // --- CONTROLS & EVENT HANDLERS ---
+        window.addMember = () => { 
+            const input = document.getElementById('newMemberName');
+            const n = input?.value.trim(); 
+            if(n) { 
+                state.members.push({id: Date.now(), name: n}); 
+                render(); 
+                setTimeout(() => {
+                    const focusInput = document.getElementById('newMemberName');
+                    if(focusInput) focusInput.focus();
+                }, 50);
+            }
+        };
+
+        window.removeMember = (id) => { 
+            state.members = state.members.filter(m => m.id !== id); 
+            if(state.receiptData) {
+                state.receiptData.items.forEach(i => { delete i.assignments[id]; });
+                if(state.tempAssignments[id]) delete state.tempAssignments[id];
+            }
+            render(); 
+        };
+
+        window.togglePeopleModal = () => { state.showPeopleModal = !state.showPeopleModal; render(); };
+        
+        window.addMemberFromModal = () => { 
+            const input = document.getElementById('modalNewMemberName');
+            const n = input?.value.trim(); 
+            if(n) { 
+                state.members.push({id: Date.now(), name: n}); 
+                render(); 
+                setTimeout(() => {
+                    const focusInput = document.getElementById('modalNewMemberName');
+                    if(focusInput) focusInput.focus();
+                }, 50);
+            }
+        };
+
+        window.nextStep = () => { state.step++; render(); };
+        window.goBack = () => { state.step--; render(); };
+        
+        window.handleImageUpload = (e) => { 
+            const files = Array.from(e.target.files); 
+            if (state.images.length + files.length > 5) {
+                return window.showToast("Maximum 5 receipts scanned at once limit.", true); 
+            }
+            
+            files.forEach(f => { 
+                if (f.size > 8 * 1024 * 1024) {
+                    window.showToast(`File ${f.name} exceeds our 8MB sandbox limit.`, true);
+                    return;
+                }
+                const r = new FileReader(); 
+                r.onloadend = () => { state.images.push(r.result); render(); }; 
+                r.readAsDataURL(f); 
+            }); 
+        };
+
+        window.removeImage = (i) => { state.images.splice(i, 1); render(); };
+        window.toggleDebug = () => { state.showDebug = !state.showDebug; render(); };
+        window.toggleReceiptsModal = () => { state.showReceiptsModal = !state.showReceiptsModal; render(); };
+        
+        window.openBulkDiscountModal = (receiptId) => { state.activeBulkDiscountReceipt = receiptId; state.showReceiptsModal = false; render(); };
+        window.closeBulkDiscountModal = () => { state.activeBulkDiscountReceipt = null; render(); };
+        
+        window.applyBulkDiscount = () => {
+            const amountStr = document.getElementById('bulkDiscountInput').value;
+            const amount = parseFloat(amountStr);
+            if (!isNaN(amount) && amount > 0) {
+                const targets = state.receiptData.items.filter(i => {
+                    if (state.activeBulkDiscountReceipt === 'ALL') return true;
+                    return i.name.startsWith(`[${state.activeBulkDiscountReceipt}]`);
+                });
+                if (targets.length === 0) {
+                    window.showToast("No items match this tag criteria.", true);
+                    return;
+                }
+                const totalBase = targets.reduce((sum, i) => sum + i.price, 0);
+                targets.forEach(item => { 
+                    const ratio = totalBase > 0 ? (item.price / totalBase) : 0; 
+                    item.discount = (item.discount || 0) + (amount * ratio); 
+                });
+            }
+            state.activeBulkDiscountReceipt = null;
+            render();
+        };
+
+        window.openEditItem = (id) => { state.activeItemForEdit = id; render(); };
+        window.closeEditModal = () => { state.activeItemForEdit = null; render(); };
+        
+        window.saveEditItem = () => {
+            const item = state.receiptData.items.find(i => i.id === state.activeItemForEdit);
+            if (item) {
+                const tagValue = document.getElementById('editTag').value;
+                const tagPrefix = tagValue ? `[${tagValue}] ` : '';
+                item.name = tagPrefix + document.getElementById('editName').value;
+                item.price = parseFloat(document.getElementById('editPrice').value) || 0;
+                item.quantity = parseFloat(document.getElementById('editQty').value) || 1;
+                item.discount = parseFloat(document.getElementById('editDiscount').value) || 0;
+            }
+            state.activeItemForEdit = null; render();
+        };
+
+        window.deleteItem = (id) => { 
+            state.receiptData.items = state.receiptData.items.filter(i => i.id !== id); 
+            state.activeItemForEdit = null; 
+            render(); 
+        };
+
+        window.addItem = () => { 
+            const newItem = { id: Date.now(), name: "New Custom Item", price: 0, quantity:1, assignments: {}, discount: 0 }; 
+            state.receiptData.items.push(newItem); 
+            state.activeItemForEdit = newItem.id; 
+            render(); 
+        };
+
+        function generateReceiptTag(name, existingTags) {
+            if (!name) return "R" + (existingTags.length + 1);
+            const clean = name.replace(/[^a-zA-Z0-9\s]/g, '').toUpperCase();
+            const words = clean.split(/\s+/).filter(w => w.length > 0);
+            let baseTag = words.length === 1 ? words[0].substring(0, 2) : (words.length > 1 ? words[0][0] + words[1][0] : "RX");
+            if (baseTag.length < 2 && words.length > 0) baseTag = words[0].substring(0,2);
+            let tag = baseTag;
+            let counter = 1;
+            while (existingTags.includes(tag)) { tag = baseTag + counter; counter++; }
+            return tag;
+        }
+
+        // --- GEMINI API PARSING ---
+        window.processReceipts = async () => {
+            state.isLoading = true; 
+            render(); 
+            state.rawResponses = [];
+            
+            try {
+                let mergedItems = [];
+                let mergedMetadata = { grandTotal: 0, receipts: [], generalDiscount: 0 };
+                let successCount = 0;
+                let usedTags = [];
+
+                for (let i = 0; i < state.images.length; i++) {
+                    const img = state.images[i];
+                    const base64Data = img.split(',')[1];
+                    const mimeType = img.split(';')[0].split(':')[1] || "image/jpeg";
+
+                    const payload = {
+                        contents: [
+                            {
+                                role: "user",
+                                parts: [
+                                    { text: "Analyze this receipt image and extract the formatted JSON payload strictly." },
+                                    { inlineData: { mimeType: mimeType, data: base64Data } }
+                                ]
+                            }
+                        ],
+                        systemInstruction: {
+                            parts: [{ text: CONFIG.SYSTEM_PROMPT }]
+                        },
+                        generationConfig: {
+                            responseMimeType: "application/json"
+                        }
+                    };
+
+                    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.MODEL_NAME}:generateContent?key=${apiKey}`;
+                    
+                    try {
+                        const jsonResult = await fetchWithBackoff(endpoint, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(payload)
+                        }, 5);
+
+                        const responseText = jsonResult.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+                        state.rawResponses.push(responseText);
+                        successCount++;
+
+                        const json = JSON.parse(responseText);
+                        const meta = json.metadata || {};
+                        const tag = generateReceiptTag(meta.merchant || `Receipt ${i+1}`, usedTags);
+                        usedTags.push(tag);
+
+                        mergedMetadata.receipts.push({
+                            id: i+1,
+                            merchant: meta.merchant || `Receipt ${i+1}`,
+                            date: meta.date || "",
+                            time: meta.time || "",
+                            tag: tag,
+                            grandTotal: meta.grandTotal || 0,
+                            subtotal: meta.subtotal || 0,
+                            tax: meta.tax || 0,
+                            serviceCharge: meta.serviceCharge || 0
+                        });
+
+                        const extractedItems = (json.items || []).map(x => ({
+                            ...x, 
+                            name: `[${tag}] ${x.name}`
+                        }));
+                        mergedItems = [...mergedItems, ...extractedItems];
+
+                        if (!state.receiptData) {
+                            state.receiptData = { currency: json.currency || 'IDR' };
+                        }
+                    } catch (itemErr) {
+                        state.rawResponses.push(`[Error Scanning Receipt #${i+1}: ${itemErr.message}]`);
+                    }
+                }
+
+                if (successCount === 0) {
+                    throw new Error("Unable to parse any provided receipt images. Verify quality and try again.");
+                }
+                
+                state.receiptData = { 
+                    currency: state.receiptData?.currency || 'IDR', 
+                    items: mergedItems.map((i, idx) => ({ ...i, id: idx, assignments: {} })), 
+                    metadata: mergedMetadata 
+                };
+                state.step = 3;
+            } catch(e) { 
+                state.error = e.message || "Extraction scan failed. Please check your system sandbox API authorization.";
+            } finally { 
+                state.isLoading = false; 
+                render(); 
+            }
+        };
+
+        window.validateAndNext = () => {
+            const { unassignedRawSum, finalSplitTotal, rawSum } = calculateTotals();
+            const unassignedCount = state.receiptData.items.filter(i => Object.keys(i.assignments).length === 0).length;
+            const impliedFees = finalSplitTotal - (rawSum + unassignedRawSum);
+            
+            if (unassignedCount > 0 || impliedFees < 0) {
+                state.warningData = { 
+                    unassignedCount, 
+                    negativeFees: impliedFees < 0, 
+                    assignedSum: rawSum, 
+                    unassignedRawSum, 
+                    targetGrandTotal: finalSplitTotal 
+                };
+                render();
+            } else window.nextStep();
+        };
+
+        window.confirmWarning = () => { state.warningData = null; window.nextStep(); };
+        window.cancelWarning = () => { state.warningData = null; render(); };
+        
+        window.updateMathUI = () => {
+            const { rawSum, unassignedRawSum, receiptTotal, finalSplitTotal } = calculateTotals();
+            const impliedTax = Math.max(0, receiptTotal - (rawSum + unassignedRawSum));
+
+            const elNet = document.getElementById('ui-net-items');
+            const elFees = document.getElementById('ui-fees-amount');
+            const elUnassigned = document.getElementById('ui-unassigned-amount');
+            const elSplit = document.getElementById('ui-final-split');
+
+            if (elNet) elNet.innerText = formatMoney(rawSum);
+            if (elFees) elFees.innerText = formatMoney(impliedTax);
+            if (elUnassigned) elUnassigned.innerText = formatMoney(unassignedRawSum);
+            if (elSplit) elSplit.innerText = formatMoney(finalSplitTotal);
+        };
+
+        window.handleReceiptTotalInput = (el) => { 
+            const tag = el.getAttribute('data-tag');
+            const val = parseFloat(el.value) || 0;
+            const targetReceipt = state.receiptData.metadata.receipts.find(r => r.tag === tag);
+            if (targetReceipt) {
+                targetReceipt.grandTotal = val;
+                window.updateMathUI();
+            }
+        };
+
+        window.handleGeneralDiscountInput = (el) => { 
+            state.receiptData.metadata.generalDiscount = parseFloat(el.value) || 0; 
+            window.updateMathUI(); 
+        };
+
+        window.toggleAssignment = (iid, mid) => { 
+            const item = state.receiptData.items.find(i => i.id === iid); 
+            if (item.assignments[mid]) {
+                delete item.assignments[mid]; 
+            } else {
+                item.assignments[mid] = { type: 'equal', value: 1 }; 
+            }
+            render(); 
+        };
+        
+        window.openSplitModal = (id) => { 
+            state.activeItemForModal = id; 
+            state.tempAssignments = JSON.parse(JSON.stringify(state.receiptData.items.find(i => i.id === id).assignments)); 
+            state.members.forEach(m => { 
+                if(!state.tempAssignments[m.id]) {
+                    state.tempAssignments[m.id] = {type:'equal', value:0}; 
+                }
+                if(state.tempAssignments[m.id].type==='equal') {
+                    state.tempAssignments[m.id].type='part'; 
+                    state.tempAssignments[m.id].value=state.tempAssignments[m.id].value||0;
+                } 
+            }); 
+            state.modalMode='parts'; 
+            render(); 
+        };
+
+        window.closeModal = () => { state.activeItemForModal=null; render(); };
+        window.setModalMode = (m) => { state.modalMode=m; render(); };
+        window.adjustTempPart = (mid, d) => { const v=(state.tempAssignments[mid].value||0)+d; state.tempAssignments[mid].value=Math.max(0,v); state.tempAssignments[mid].type='part'; render(); };
+        window.adjustTempAmount = (mid, v) => { state.tempAssignments[mid].value=Math.max(0,parseFloat(v)||0); state.tempAssignments[mid].type='fixed'; render(); };
+        
+        window.saveModal = () => { 
+            const i = state.receiptData.items.find(x => x.id === state.activeItemForModal); 
+            const clean = {}; 
+            Object.keys(state.tempAssignments).forEach(mid => { 
+                if(state.tempAssignments[mid].value>0) {
+                    clean[mid] = {...state.tempAssignments[mid], type: state.modalMode === 'parts'?'part':'fixed'}; 
+                }
+            }); 
+            i.assignments = clean; 
+            state.activeItemForModal = null; 
+            render(); 
+        };
+
+        // --- MATH PIPELINE ---
+        function calculateTotals() {
+            const totals = {}; 
+            const itemBreakdowns = {};
+            state.members.forEach(m => {
+                totals[m.id] = 0;
+                itemBreakdowns[m.id] = [];
+            });
+
+            const receiptStats = {};
+            const receipts = state.receiptData?.metadata?.receipts || [];
+            receipts.forEach(r => {
+                receiptStats[r.tag] = {
+                    targetTotal: r.grandTotal || 0,
+                    parsedSum: 0,
+                    assignedSum: 0,
+                    shares: {}
+                };
+                state.members.forEach(m => receiptStats[r.tag].shares[m.id] = 0);
+            });
+            receiptStats['UNKNOWN'] = { targetTotal: 0, parsedSum: 0, assignedSum: 0, shares: {} };
+            state.members.forEach(m => receiptStats['UNKNOWN'].shares[m.id] = 0);
+
+            // Calculate total parsed sum per receipt tag (net after item discount)
+            state.receiptData.items.forEach(item => {
+                const tagMatch = item.name.match(/^\[(.*?)\]/);
+                const tag = (tagMatch && receiptStats[tagMatch[1]]) ? tagMatch[1] : 'UNKNOWN';
+                const netPrice = Math.max(0, item.price - (item.discount || 0));
+                receiptStats[tag].parsedSum += netPrice;
+            });
+
+            // Proportional tax multipliers
+            const multipliers = {};
+            Object.keys(receiptStats).forEach(tag => {
+                const stats = receiptStats[tag];
+                if (tag === 'UNKNOWN') {
+                    multipliers[tag] = 1;
+                } else {
+                    multipliers[tag] = stats.parsedSum > 0 ? (stats.targetTotal / stats.parsedSum) : 1;
+                }
+            });
+
+            let globalAssignedRawSum = 0;
+            let globalUnassignedRawSum = 0;
+
+            state.receiptData.items.forEach(item => {
+                const tagMatch = item.name.match(/^\[(.*?)\]/);
+                const tag = (tagMatch && receiptStats[tagMatch[1]]) ? tagMatch[1] : 'UNKNOWN';
+                const netPrice = Math.max(0, item.price - (item.discount || 0));
+
+                const assignees = Object.keys(item.assignments);
+                if (assignees.length === 0) {
+                    globalUnassignedRawSum += netPrice;
+                    return; 
+                }
+
+                let remPrice = netPrice;
+                const distribution = {};
+                let totalParts = 0;
+
+                assignees.forEach(id => {
+                    const ass = item.assignments[id];
+                    if (ass.type === 'fixed') {
+                        const val = Math.min(remPrice, ass.value);
+                        distribution[id] = val;
+                        remPrice -= val;
+                    } else {
+                        const p = ass.type === 'equal' ? 1 : (ass.value || 1);
+                        distribution[id] = { isPart: true, weight: p };
+                        totalParts += p;
+                    }
+                });
+
+                if (totalParts > 0 && remPrice > 0) {
+                    Object.keys(distribution).forEach(id => {
+                        const dist = distribution[id];
+                        if (dist && dist.isPart) {
+                            distribution[id] = (dist.weight / totalParts) * remPrice;
+                        }
+                    });
+                } else if (totalParts > 0) {
+                    Object.keys(distribution).forEach(id => {
+                        if (distribution[id].isPart) distribution[id] = 0;
+                    });
+                }
+
+                Object.keys(distribution).forEach(memberId => {
+                    const rawShare = distribution[memberId] || 0;
+                    receiptStats[tag].shares[memberId] += rawShare;
+                    receiptStats[tag].assignedSum += rawShare;
+                    globalAssignedRawSum += rawShare;
+
+                    let splitLabel = '';
+                    const ass = item.assignments[memberId];
+                    if (ass.type === 'fixed') {
+                        splitLabel = 'fixed';
+                    } else {
+                        const weightedAssignees = assignees.filter(id => item.assignments[id].type !== 'fixed');
+                        if (weightedAssignees.length === 1) {
+                            splitLabel = '';
+                        } else {
+                            const allEqual = weightedAssignees.every(id => item.assignments[id].type === 'equal' || item.assignments[id].value === 1);
+                            if (allEqual) {
+                                splitLabel = `1/${weightedAssignees.length}`;
+                            } else {
+                                const myWeight = ass.type === 'equal' ? 1 : (ass.value || 1);
+                                splitLabel = `${myWeight}/${totalParts} parts`;
+                            }
+                        }
+                    }
+
+                    itemBreakdowns[memberId].push({
+                        id: item.id,
+                        name: item.name.replace(/^\[.*?\]\s*/, ''),
+                        tag: tag !== 'UNKNOWN' ? tag : '',
+                        rawShare,
+                        label: splitLabel
+                    });
+                });
+            });
+
+            let totalBeforeGeneralDiscount = 0;
+            state.members.forEach(m => {
+                let memberTotal = 0;
+                Object.keys(receiptStats).forEach(tag => {
+                    memberTotal += receiptStats[tag].shares[m.id] * multipliers[tag];
+                });
+                totals[m.id] = memberTotal;
+                totalBeforeGeneralDiscount += memberTotal;
+            });
+
+            const generalDiscount = state.receiptData.metadata.generalDiscount || 0;
+            let discountMultiplier = 1;
+            if (generalDiscount > 0 && totalBeforeGeneralDiscount > 0) {
+                discountMultiplier = Math.max(0, totalBeforeGeneralDiscount - generalDiscount) / totalBeforeGeneralDiscount;
+                state.members.forEach(m => {
+                    totals[m.id] *= discountMultiplier;
+                });
+            }
+
+            const totalReceiptsGrand = receipts.reduce((sum, r) => sum + (r.grandTotal || 0), 0);
+            const totalCustomGrand = receiptStats['UNKNOWN'].parsedSum;
+            const totalTargetDue = totalReceiptsGrand + totalCustomGrand;
+            const finalSplitTotal = Math.max(0, totalTargetDue - generalDiscount);
+
+            return { 
+                totals, 
+                itemBreakdowns,
+                discountMultiplier,
+                finalSplitTotal, 
+                receiptTotal: totalTargetDue, 
+                generalDiscount, 
+                rawSum: globalAssignedRawSum,
+                unassignedRawSum: globalUnassignedRawSum,
+                receiptStats,
+                multipliers
+            };
+        }
+
+        function formatMoney(amount) { 
+            const cur = state.receiptData?.currency || CONFIG.DEFAULT_CURRENCY;
+            const decimals = (['IDR', 'KRW', 'JPY', 'VND'].includes(cur)) ? 0 : 2;
+            return new Intl.NumberFormat('en-US', { 
+                style: 'currency', 
+                currency: cur, 
+                minimumFractionDigits: decimals, 
+                maximumFractionDigits: decimals 
+            }).format(amount); 
+        }
+
+        function generateHeaderString() {
+            const receipts = state.receiptData?.metadata?.receipts || [];
+            if (receipts.length === 0) return "🧾 Bill Summary";
+
+            const byDate = {};
+            receipts.forEach(r => {
+                const d = r.date || "Unknown Date";
+                if (!byDate[d]) byDate[d] = [];
+                byDate[d].push(r);
+            });
+
+            const parts = [];
+            Object.keys(byDate).forEach(date => {
+                const group = byDate[date];
+                if (group.length > 1) {
+                    const names = group.map(g => g.merchant).join(" & ");
+                    parts.push(`${names} ${date}`);
+                } else {
+                    const r = group[0];
+                    const timeStr = r.time ? ` ${r.time}` : '';
+                    parts.push(`${r.merchant} ${r.date}${timeStr}`);
+                }
+            });
+
+            return parts.join(" / ");
+        }
+        
+        window.copyText = (type) => { 
+            const { totals, finalSplitTotal, receiptTotal, generalDiscount, itemBreakdowns, multipliers, discountMultiplier } = calculateTotals(); 
+            const headerStr = generateHeaderString();
+            
+            let text = type === 'summary' ? `${headerStr}\n` : `${headerStr}\n\n`; 
+            
+            if(type === 'summary') { 
+                state.members.forEach(m => text += `${m.name}: ${formatMoney(totals[m.id])}\n`); 
+                text += `\nSubtotal: ${formatMoney(receiptTotal)}\nDiscount: -${formatMoney(generalDiscount)}\nTotal Paid: ${formatMoney(finalSplitTotal)}`; 
+            } else { 
+                state.members.forEach(m => { 
+                    text += `👤 ${m.name}\n`; 
+                    const breakdowns = itemBreakdowns[m.id] || [];
+                    
+                    breakdowns.forEach(b => {
+                        const tagLabel = b.tag ? `[${b.tag}] ` : '';
+                        const shareLabel = b.label ? ` (${b.label})` : '';
+                        text += `  - ${tagLabel}${b.name}${shareLabel}\n`;
+                        
+                        const itemFinalPrice = b.rawShare * multipliers[b.tag || 'UNKNOWN'] * discountMultiplier;
+                        if (Math.abs(b.rawShare - itemFinalPrice) > 0.01) {
+                            text += `    Base: ${formatMoney(b.rawShare)} | Final split: ${formatMoney(itemFinalPrice)}\n`;
+                        } else {
+                            text += `    Share: ${formatMoney(itemFinalPrice)}\n`;
+                        }
+                    });
+
+                    if (breakdowns.length === 0) {
+                        text += `  (No items assigned)\n`;
+                    }
+                    text += `  Total due: ${formatMoney(totals[m.id])}\n\n`; 
+                }); 
+            } 
+            
+            const textarea = document.createElement("textarea");
+            textarea.value = text;
+            textarea.style.top = "0";
+            textarea.style.left = "0";
+            textarea.style.position = "fixed";
+            textarea.style.opacity = "0";
+            document.body.appendChild(textarea);
+            textarea.focus();
+            textarea.select();
+            try { 
+                document.execCommand('copy'); 
+                window.showToast("Copied to clipboard!"); 
+            } catch { 
+                window.showToast("Copying failed. Please highlight manually.", true); 
+            } 
+            document.body.removeChild(textarea);
+        };
+
+        // --- LIFECYCLE ---
+        loadFromStorage();
+        render();
+    </script>
+</body>
+</html>

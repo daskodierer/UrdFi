@@ -148,9 +148,10 @@ describe("FX summaries", () => {
       ],
     });
 
-    expect(summary.expense).toBe(11);
-    expect(summary.income).toBe(6.6000000000000005);
-    expect(summary.net).toBe(-4.3999999999999995);
+    // Refund is contra-expense: expense 11 - 4.4 = 6.6; income 2.2; net -4.4.
+    expect(roundCurrencyAmount(summary.expense, "USD")).toBe(6.6);
+    expect(roundCurrencyAmount(summary.income, "USD")).toBe(2.2);
+    expect(roundCurrencyAmount(summary.net, "USD")).toBe(-4.4);
     expect(summary.skipped).toBe(0);
   });
 

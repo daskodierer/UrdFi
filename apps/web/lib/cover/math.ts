@@ -1,3 +1,4 @@
+import { parseLocalDate } from "@/lib/finance/dates";
 import type { CoverSplitMode } from "@/lib/finance/types";
 
 const DEFAULT_DECIMALS = 2;
@@ -208,7 +209,7 @@ export function summarizeCoverDebts(input: {
       totalOwed: 0,
     };
     const ageDays = Math.floor(
-      (today.getTime() - new Date(cover.date).getTime()) / 86_400_000,
+      (today.getTime() - parseLocalDate(cover.date).getTime()) / 86_400_000,
     );
 
     byPerson.set(summaryKey, {

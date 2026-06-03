@@ -645,11 +645,21 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     async (ids: string[], patch: TransactionPatch) => {
       const selected = new Set(ids);
       const timestamp = nowIso();
+      // If the source changes (and currency isn't explicitly set), re-derive
+      // currency from the new source so stored transaction.currency doesn't go
+      // stale — budget and FX bucketing key off it.
+      const nextSource =
+        patch.sourceId !== undefined
+          ? sources.find((source) => source.id === patch.sourceId)
+          : undefined;
       const nextTransactions = transactions.map((transaction) =>
         selected.has(transaction.id)
           ? {
               ...transaction,
               ...patch,
+              currency:
+                patch.currency ??
+                (nextSource ? nextSource.currency : transaction.currency),
               updatedAt: timestamp,
             }
           : transaction,
@@ -661,7 +671,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       setTransactions(nextTransactions);
       await Promise.all(changed.map((transaction) => saveTransaction(transaction)));
     },
-    [transactions],
+    [sources, transactions],
   );
 
   const skipRecurringOccurrence = useCallback(
@@ -679,6 +689,18 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       const rule = recurringRules.find((item) => item.id === input.ruleId);
 
       if (!rule) {
+        return;
+      }
+
+      // Idempotency: if this occurrence already has a paid transaction, don't
+      // materialize a duplicate (guards double-clicks / repeated catch-up).
+      const existingOccurrence = recurringOccurrences.find(
+        (record) =>
+          record.ruleId === input.ruleId &&
+          record.occurrenceDate === input.occurrenceDate,
+      );
+
+      if (existingOccurrence?.status === "paid" && existingOccurrence.transactionId) {
         return;
       }
 
@@ -713,7 +735,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         transactionId: transaction.id,
       });
     },
-    [recurringRules, saveOccurrenceStatus],
+    [recurringOccurrences, recurringRules, saveOccurrenceStatus],
   );
 
   const addCoverExpense = useCallback(async (input: CoverExpenseInput) => {

@@ -1,4 +1,8 @@
-import { computeSourceBalance } from "@/lib/finance/balances";
+import {
+  computeSourceBalance,
+  isCoverSettlement,
+} from "@/lib/finance/balances";
+import { isSameCalendarMonth } from "@/lib/finance/dates";
 import type { FxRate, Source, Transaction } from "@/lib/finance/types";
 import { convertAmount, getFxRateId, type FxRateLookup } from "@/lib/fx/rates";
 
@@ -86,17 +90,12 @@ export function summarizePeriodInCurrency(input: {
   targetCurrency: string;
   transactions: Transaction[];
 }) {
-  const year = input.month.getFullYear();
-  const monthIndex = input.month.getMonth();
   const missingPairs: MissingFxPair[] = [];
   const staleRateUses = { count: 0 };
   const summary = input.transactions.reduce(
     (current, transaction) => {
-      const date = new Date(transaction.date);
-
       if (
-        date.getFullYear() !== year ||
-        date.getMonth() !== monthIndex ||
+        !isSameCalendarMonth(transaction.date, input.month) ||
         transaction.type === "transfer"
       ) {
         return current;
@@ -132,6 +131,16 @@ export function summarizePeriodInCurrency(input: {
         return {
           ...current,
           expense: current.expense + converted.amount,
+        };
+      }
+
+      // Refunds and cover settlements are contra-expense, not income, so they
+      // don't inflate gross income (or double-count fronted money). See
+      // isCoverSettlement / summarizePeriod.
+      if (transaction.type === "refund" || isCoverSettlement(transaction)) {
+        return {
+          ...current,
+          expense: current.expense - converted.amount,
         };
       }
 

@@ -1,4 +1,7 @@
-const CACHE_NAME = "urdfi-shell-v1";
+// Bump VERSION on every deploy so stale shells are evicted on activate.
+const VERSION = "v2";
+const SHELL_CACHE = `urdfi-shell-${VERSION}`;
+const RUNTIME_CACHE = `urdfi-runtime-${VERSION}`;
 const APP_SHELL = [
   "/",
   "/offline.html",
@@ -10,21 +13,21 @@ const APP_SHELL = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
-      .open(CACHE_NAME)
+      .open(SHELL_CACHE)
       .then((cache) => cache.addAll(APP_SHELL))
       .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener("activate", (event) => {
+  const keep = new Set([SHELL_CACHE, RUNTIME_CACHE]);
+
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
         Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key)),
+          keys.filter((key) => !keep.has(key)).map((key) => caches.delete(key)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -42,30 +45,53 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Navigations: network-first. A fresh deploy's HTML references new hashed
+  // chunks, so serving a cache-first stale shell causes ChunkLoadError. Fall
+  // back to cache / app shell / offline page only when the network fails.
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          const clone = response.clone();
+          caches
+            .open(RUNTIME_CACHE)
+            .then((cache) => cache.put(event.request, clone));
+
+          return response;
+        })
+        .catch(async () => {
+          return (
+            (await caches.match(event.request)) ??
+            (await caches.match("/")) ??
+            (await caches.match("/offline.html")) ??
+            new Response("Offline", {
+              headers: { "Content-Type": "text/plain" },
+              status: 503,
+            })
+          );
+        }),
+    );
+
+    return;
+  }
+
+  // Static assets (hashed /_next chunks, icons, manifest): cache-first; they
+  // are content-addressed/immutable so a cache hit is always correct.
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return (
         cached ??
-        fetch(event.request)
-          .then((response) => {
-            if (response.ok) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => {
-                cache.put(event.request, clone);
-              });
-            }
+        fetch(event.request).then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches
+              .open(RUNTIME_CACHE)
+              .then((cache) => cache.put(event.request, clone));
+          }
 
-            return response;
-          })
-          .catch(() => {
-            if (event.request.mode === "navigate") {
-              return caches.match("/offline.html");
-            }
-
-            return cached;
-          })
+          return response;
+        })
       );
     }),
   );
 });
-

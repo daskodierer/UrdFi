@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/card";
 import { formatMoney } from "@/lib/currency";
 import { computeSourceBalance } from "@/lib/finance/balances";
+import { isSameCalendarDay } from "@/lib/finance/dates";
 import type { Transaction } from "@/lib/finance/types";
 import { summarizePeriodInCurrency } from "@/lib/fx/summary";
 import { summarizeSubscriptionMonth } from "@/lib/recurring/engine";
@@ -44,15 +45,9 @@ function getCalendarCells(month: Date) {
 }
 
 function transactionsForDay(transactions: Transaction[], day: Date) {
-  return transactions.filter((transaction) => {
-    const date = new Date(transaction.date);
-
-    return (
-      date.getFullYear() === day.getFullYear() &&
-      date.getMonth() === day.getMonth() &&
-      date.getDate() === day.getDate()
-    );
-  });
+  return transactions.filter((transaction) =>
+    isSameCalendarDay(transaction.date, day),
+  );
 }
 
 export default function HomePage() {
