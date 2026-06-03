@@ -1,0 +1,329 @@
+import type {
+  Category,
+  Source,
+  Transaction,
+  TransactionInput,
+  TransactionType,
+} from "@/lib/finance/types";
+
+const TRANSACTION_TYPES: TransactionType[] = [
+  "expense",
+  "income",
+  "transfer",
+  "refund",
+  "correction",
+  "upcoming",
+  "recurring",
+];
+
+export const TRANSACTION_CSV_FIELDS = [
+  { field: "date", label: "Date", required: true },
+  { field: "type", label: "Type", required: false },
+  { field: "title", label: "Title", required: true },
+  { field: "amount", label: "Amount", required: true },
+  { field: "currency", label: "Currency", required: false },
+  { field: "source", label: "Source", required: false },
+  {
+    field: "destinationSource",
+    label: "Destination source",
+    required: false,
+  },
+  { field: "category", label: "Category", required: false },
+  { field: "notes", label: "Notes", required: false },
+  { field: "tags", label: "Tags", required: false },
+] as const;
+
+export type TransactionCsvField =
+  (typeof TRANSACTION_CSV_FIELDS)[number]["field"];
+export type TransactionCsvMapping = Partial<
+  Record<TransactionCsvField, number | null>
+>;
+
+export type ParsedCsv = {
+  headers: string[];
+  rows: string[][];
+};
+
+export type BuildTransactionCsvResult = {
+  errors: string[];
+  inputs: TransactionInput[];
+};
+
+function escapeCsvCell(value: string | number | null | undefined) {
+  const text = String(value ?? "");
+
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+
+  return text;
+}
+
+function normalizeHeader(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normalizeLookup(value: string) {
+  return value.trim().toLowerCase();
+}
+
+function parseNumber(value: string) {
+  const normalized = value.replace(/[^0-9.+-]/g, "");
+  const parsed = Number(normalized);
+
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+function parseTransactionType(value: string): TransactionType {
+  const normalized = value.trim().toLowerCase();
+
+  return TRANSACTION_TYPES.includes(normalized as TransactionType)
+    ? (normalized as TransactionType)
+    : "expense";
+}
+
+function cell(row: string[], mapping: TransactionCsvMapping, field: TransactionCsvField) {
+  const index = mapping[field];
+
+  if (typeof index !== "number") {
+    return "";
+  }
+
+  return row[index]?.trim() ?? "";
+}
+
+function recordLookup<T extends { id: string; name: string }>(records: T[]) {
+  const lookup = new Map<string, T>();
+
+  for (const record of records) {
+    lookup.set(normalizeLookup(record.id), record);
+    lookup.set(normalizeLookup(record.name), record);
+  }
+
+  return lookup;
+}
+
+export function serializeTransactionsCsv(input: {
+  categories: Category[];
+  sources: Source[];
+  transactions: Transaction[];
+}) {
+  const sourceNames = new Map(
+    input.sources.map((source) => [source.id, source.name]),
+  );
+  const categoryNames = new Map(
+    input.categories.map((category) => [category.id, category.name]),
+  );
+  const rows = [
+    TRANSACTION_CSV_FIELDS.map((field) => field.label),
+    ...input.transactions.map((transaction) => [
+      transaction.date,
+      transaction.type,
+      transaction.title,
+      transaction.amount,
+      transaction.currency,
+      sourceNames.get(transaction.sourceId) ?? transaction.sourceId,
+      transaction.destinationSourceId
+        ? (sourceNames.get(transaction.destinationSourceId) ??
+          transaction.destinationSourceId)
+        : "",
+      transaction.categoryId
+        ? (categoryNames.get(transaction.categoryId) ?? transaction.categoryId)
+        : "",
+      transaction.notes ?? "",
+      transaction.tags.join(", "),
+    ]),
+  ];
+
+  return rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
+}
+
+export function parseCsv(text: string): ParsedCsv {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cellValue = "";
+  let inQuotes = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+
+    if (char === '"' && inQuotes && next === '"') {
+      cellValue += '"';
+      index += 1;
+      continue;
+    }
+
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+
+    if (char === "," && !inQuotes) {
+      row.push(cellValue);
+      cellValue = "";
+      continue;
+    }
+
+    if ((char === "\n" || char === "\r") && !inQuotes) {
+      if (char === "\r" && next === "\n") {
+        index += 1;
+      }
+
+      row.push(cellValue);
+      rows.push(row);
+      row = [];
+      cellValue = "";
+      continue;
+    }
+
+    cellValue += char;
+  }
+
+  if (cellValue.length > 0 || row.length > 0) {
+    row.push(cellValue);
+    rows.push(row);
+  }
+
+  const [headers = [], ...bodyRows] = rows.filter((candidate) =>
+    candidate.some((value) => value.trim().length > 0),
+  );
+
+  return {
+    headers: headers.map((header) => header.trim()),
+    rows: bodyRows,
+  };
+}
+
+export function guessTransactionCsvMapping(headers: string[]) {
+  const normalized = headers.map(normalizeHeader);
+  const aliases: Record<TransactionCsvField, string[]> = {
+    amount: ["amount", "value", "total", "paid"],
+    category: ["category", "categoryname"],
+    currency: ["currency", "ccy"],
+    date: ["date", "transactiondate", "posteddate"],
+    destinationSource: [
+      "destination",
+      "destinationsource",
+      "to",
+      "toaccount",
+    ],
+    notes: ["notes", "note"],
+    source: ["source", "account", "accountname", "wallet"],
+    tags: ["tags", "tag"],
+    title: ["title", "description", "merchant", "name", "memo"],
+    type: ["type", "transactiontype"],
+  };
+  const mapping: TransactionCsvMapping = {};
+
+  for (const field of TRANSACTION_CSV_FIELDS) {
+    const index = normalized.findIndex((header) =>
+      aliases[field.field].includes(header),
+    );
+
+    mapping[field.field] = index >= 0 ? index : null;
+  }
+
+  return mapping;
+}
+
+export function buildTransactionsFromCsv(input: {
+  categories: Category[];
+  defaultCurrency: string;
+  defaultSourceId?: string;
+  mapping: TransactionCsvMapping;
+  rows: string[][];
+  sources: Source[];
+}): BuildTransactionCsvResult {
+  const errors: string[] = [];
+  const inputs: TransactionInput[] = [];
+  const sources = recordLookup(input.sources);
+  const categories = recordLookup(input.categories);
+  const fallbackSource =
+    input.defaultSourceId ??
+    (input.sources.length === 1 ? input.sources[0]?.id : undefined);
+
+  input.rows.forEach((row, index) => {
+    const rowNumber = index + 2;
+    const date = cell(row, input.mapping, "date");
+    const title = cell(row, input.mapping, "title");
+    const amount = parseNumber(cell(row, input.mapping, "amount"));
+    const sourceText = cell(row, input.mapping, "source");
+    const categoryText = cell(row, input.mapping, "category");
+    const destinationText = cell(row, input.mapping, "destinationSource");
+    const source = sourceText ? sources.get(normalizeLookup(sourceText)) : null;
+    const category = categoryText
+      ? categories.get(normalizeLookup(categoryText))
+      : null;
+    const destination = destinationText
+      ? sources.get(normalizeLookup(destinationText))
+      : null;
+
+    if (!date) {
+      errors.push(`Row ${rowNumber}: date is required.`);
+      return;
+    }
+
+    if (!title) {
+      errors.push(`Row ${rowNumber}: title is required.`);
+      return;
+    }
+
+    if (!Number.isFinite(amount)) {
+      errors.push(`Row ${rowNumber}: amount is required.`);
+      return;
+    }
+
+    if (sourceText && !source) {
+      errors.push(`Row ${rowNumber}: source "${sourceText}" was not found.`);
+      return;
+    }
+
+    if (!source && !fallbackSource) {
+      errors.push(`Row ${rowNumber}: choose a fallback source.`);
+      return;
+    }
+
+    if (categoryText && !category) {
+      errors.push(
+        `Row ${rowNumber}: category "${categoryText}" was not found.`,
+      );
+      return;
+    }
+
+    if (destinationText && !destination) {
+      errors.push(
+        `Row ${rowNumber}: destination "${destinationText}" was not found.`,
+      );
+      return;
+    }
+
+    const currency = cell(row, input.mapping, "currency").toUpperCase();
+    const tags = cell(row, input.mapping, "tags")
+      .split(/[;,]/)
+      .map((tag) => tag.trim())
+      .filter(Boolean);
+
+    inputs.push({
+      amount,
+      categoryId: category?.id,
+      currency: /^[A-Z]{3}$/.test(currency)
+        ? currency
+        : input.defaultCurrency,
+      date,
+      destinationAmount: destination ? amount : undefined,
+      destinationSourceId: destination?.id,
+      notes: cell(row, input.mapping, "notes"),
+      photos: [],
+      sourceId: source?.id ?? fallbackSource ?? "",
+      tags,
+      title,
+      type: parseTransactionType(cell(row, input.mapping, "type")),
+    });
+  });
+
+  return {
+    errors,
+    inputs: inputs.filter((transaction) => transaction.sourceId),
+  };
+}

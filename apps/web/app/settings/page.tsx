@@ -36,12 +36,30 @@ import { Select } from "@/components/ui/select";
 import { ACCENT_SWATCHES } from "@/lib/colors";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
 import { parseBackup, serializeBackup } from "@/lib/finance/backup";
+import {
+  createEncryptedBackup,
+  decryptEncryptedBackup,
+  parseEncryptedBackup,
+  serializeEncryptedBackup,
+} from "@/lib/finance/encrypted-backup";
+import {
+  TRANSACTION_CSV_FIELDS,
+  buildTransactionsFromCsv,
+  guessTransactionCsvMapping,
+  parseCsv,
+  serializeTransactionsCsv,
+  type TransactionCsvField,
+  type TransactionCsvMapping,
+} from "@/lib/finance/transaction-csv";
 import type { FinanceSettings, ThemeMode } from "@/lib/finance/types";
 import {
   DEFAULT_GEMINI_API_KEY,
   DEFAULT_RECEIPT_OCR_MODEL,
 } from "@/lib/receipts/ocr-config";
-import { DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES } from "@/lib/security/app-lock";
+import {
+  APP_LOCK_MIN_PASSPHRASE_LENGTH,
+  DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
+} from "@/lib/security/app-lock";
 import { cn } from "@/lib/utils";
 
 const THEME_OPTIONS: Array<{
@@ -334,27 +352,106 @@ function AppLockControls() {
   );
 }
 
+function downloadTextFile(input: {
+  filename: string;
+  text: string;
+  type: string;
+}) {
+  const blob = new Blob([input.text], {
+    type: input.type,
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+
+  anchor.download = input.filename;
+  anchor.href = url;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 function DataControls() {
-  const { exportBackup, importBackup, wipeAll } = useFinance();
+  const {
+    addTransaction,
+    categories,
+    exportBackup,
+    importBackup,
+    settings,
+    sources,
+    transactions,
+    wipeAll,
+  } = useFinance();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [backupPassphraseConfirm, setBackupPassphraseConfirm] = useState("");
+  const [csvDefaultSourceId, setCsvDefaultSourceId] = useState("");
+  const [csvImport, setCsvImport] = useState<{
+    fileName: string;
+    headers: string[];
+    mapping: TransactionCsvMapping;
+    rows: string[][];
+  } | null>(null);
   const [wipeText, setWipeText] = useState("");
 
-  function downloadBackup() {
+  function exportPlainBackup() {
+    if (
+      !window.confirm(
+        "Plain JSON backups can be read by anyone with the file. Export anyway?",
+      )
+    ) {
+      return;
+    }
+
     const backup = exportBackup();
-    const blob = new Blob([serializeBackup(backup)], {
+    downloadTextFile({
+      filename: `urdfi-backup-${backup.exportedAt.slice(0, 10)}.json`,
+      text: serializeBackup(backup),
       type: "application/json",
     });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-
-    anchor.download = `urdfi-backup-${backup.exportedAt.slice(0, 10)}.json`;
-    anchor.href = url;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
     setStatus("Backup downloaded.");
+  }
+
+  async function exportEncryptedBackup() {
+    if (
+      backupPassphrase.trim().length < APP_LOCK_MIN_PASSPHRASE_LENGTH ||
+      backupPassphrase !== backupPassphraseConfirm
+    ) {
+      setStatus("Enter matching backup passphrases.");
+      return;
+    }
+
+    const backup = exportBackup();
+    const encrypted = await createEncryptedBackup({
+      backup,
+      passphrase: backupPassphrase,
+    });
+
+    downloadTextFile({
+      filename: `urdfi-backup-${backup.exportedAt.slice(0, 10)}.encrypted.json`,
+      text: serializeEncryptedBackup(encrypted),
+      type: "application/json",
+    });
+    setBackupPassphrase("");
+    setBackupPassphraseConfirm("");
+    setStatus("Encrypted backup downloaded.");
+  }
+
+  function exportCsv() {
+    const exportedAt = new Date().toISOString();
+
+    downloadTextFile({
+      filename: `urdfi-transactions-${exportedAt.slice(0, 10)}.csv`,
+      text: serializeTransactionsCsv({
+        categories,
+        sources,
+        transactions,
+      }),
+      type: "text/csv",
+    });
+    setStatus("Transaction CSV downloaded.");
   }
 
   async function onImportFile(event: ChangeEvent<HTMLInputElement>) {
@@ -366,11 +463,35 @@ function DataControls() {
       return;
     }
 
-    const result = parseBackup(await file.text());
+    const text = await file.text();
+    const result = parseBackup(text);
+    const plainError = result.ok ? null : result.error;
+    let backup = result.ok ? result.backup : null;
 
-    if (!result.ok) {
-      setStatus(result.error);
-      return;
+    if (!backup) {
+      const encrypted = parseEncryptedBackup(text);
+
+      if (!encrypted.ok) {
+        setStatus(plainError ?? encrypted.error);
+        return;
+      }
+
+      if (backupPassphrase.trim().length === 0) {
+        setStatus("Enter the backup passphrase, then import again.");
+        return;
+      }
+
+      const decrypted = await decryptEncryptedBackup({
+        encryptedBackup: encrypted.backup,
+        passphrase: backupPassphrase,
+      });
+
+      if (!decrypted.ok) {
+        setStatus(decrypted.error);
+        return;
+      }
+
+      backup = decrypted.backup;
     }
 
     if (
@@ -381,11 +502,78 @@ function DataControls() {
       return;
     }
 
-    const outcome = await importBackup(result.backup);
+    const outcome = await importBackup(backup);
 
     setStatus(
       outcome.ok ? "Backup imported." : (outcome.error ?? "Import failed."),
     );
+  }
+
+  async function onImportCsvFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+
+    event.target.value = "";
+
+    if (!file) {
+      return;
+    }
+
+    const parsed = parseCsv(await file.text());
+
+    if (parsed.headers.length === 0 || parsed.rows.length === 0) {
+      setStatus("CSV file has no transaction rows.");
+      return;
+    }
+
+    setCsvDefaultSourceId(sources[0]?.id ?? "");
+    setCsvImport({
+      fileName: file.name,
+      headers: parsed.headers,
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+    });
+    setStatus(`Loaded ${parsed.rows.length} CSV rows.`);
+  }
+
+  function updateCsvMapping(field: TransactionCsvField, value: string) {
+    setCsvImport((current) =>
+      current
+        ? {
+            ...current,
+            mapping: {
+              ...current.mapping,
+              [field]: value === "" ? null : Number(value),
+            },
+          }
+        : current,
+    );
+  }
+
+  async function importCsvTransactions() {
+    if (!csvImport) {
+      return;
+    }
+
+    const result = buildTransactionsFromCsv({
+      categories,
+      defaultCurrency: settings.primaryCurrency,
+      defaultSourceId: csvDefaultSourceId || undefined,
+      mapping: csvImport.mapping,
+      rows: csvImport.rows,
+      sources,
+    });
+
+    if (result.errors.length > 0) {
+      setStatus(result.errors.slice(0, 3).join(" "));
+      return;
+    }
+
+    for (const input of result.inputs) {
+      await addTransaction(input, { learnCategory: true });
+    }
+
+    setCsvImport(null);
+    setStatus(`Imported ${result.inputs.length} transactions.`);
   }
 
   async function onWipe() {
@@ -396,31 +584,151 @@ function DataControls() {
 
   return (
     <CardContent className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        <Button onClick={downloadBackup} type="button" variant="outline">
-          <Download aria-hidden="true" className="h-4 w-4" />
-          Export JSON
-        </Button>
-        <Button
-          onClick={() => fileInputRef.current?.click()}
-          type="button"
-          variant="outline"
-        >
-          <Upload aria-hidden="true" className="h-4 w-4" />
-          Import JSON
-        </Button>
-        <input
-          accept="application/json,.json"
-          className="sr-only"
-          onChange={onImportFile}
-          ref={fileInputRef}
-          type="file"
-        />
+      <div className="space-y-3 rounded-md border p-3">
+        <Label>JSON backup</Label>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={exportPlainBackup} type="button" variant="outline">
+            <Download aria-hidden="true" className="h-4 w-4" />
+            Plain JSON
+          </Button>
+          <Button
+            onClick={() => fileInputRef.current?.click()}
+            type="button"
+            variant="outline"
+          >
+            <Upload aria-hidden="true" className="h-4 w-4" />
+            Import JSON
+          </Button>
+          <input
+            accept="application/json,.json"
+            className="sr-only"
+            onChange={onImportFile}
+            ref={fileInputRef}
+            type="file"
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+          <Input
+            autoComplete="new-password"
+            onChange={(event) => setBackupPassphrase(event.target.value)}
+            placeholder="Backup passphrase"
+            type="password"
+            value={backupPassphrase}
+          />
+          <Input
+            autoComplete="new-password"
+            onChange={(event) =>
+              setBackupPassphraseConfirm(event.target.value)
+            }
+            placeholder="Confirm passphrase"
+            type="password"
+            value={backupPassphraseConfirm}
+          />
+          <Button onClick={exportEncryptedBackup} type="button">
+            <KeyRound aria-hidden="true" className="h-4 w-4" />
+            Encrypted JSON
+          </Button>
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground">
-        Export is a full JSON backup (your Gemini key is never included). Import
-        replaces all data on this device.
-      </p>
+
+      <div className="space-y-3 rounded-md border p-3">
+        <Label>Transaction CSV</Label>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={exportCsv} type="button" variant="outline">
+            <Download aria-hidden="true" className="h-4 w-4" />
+            Export CSV
+          </Button>
+          <Button
+            onClick={() => csvInputRef.current?.click()}
+            type="button"
+            variant="outline"
+          >
+            <Upload aria-hidden="true" className="h-4 w-4" />
+            Import CSV
+          </Button>
+          <input
+            accept="text/csv,.csv"
+            className="sr-only"
+            onChange={onImportCsvFile}
+            ref={csvInputRef}
+            type="file"
+          />
+        </div>
+
+        {csvImport ? (
+          <div className="space-y-3 rounded-md bg-muted/50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium">{csvImport.fileName}</p>
+                <p className="text-xs text-muted-foreground">
+                  {csvImport.rows.length} rows ready to map.
+                </p>
+              </div>
+              <Button
+                onClick={() => setCsvImport(null)}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Clear
+              </Button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {TRANSACTION_CSV_FIELDS.map((field) => (
+                <div className="space-y-2" key={field.field}>
+                  <Label htmlFor={`csv-map-${field.field}`}>
+                    {field.label}
+                    {field.required ? " *" : ""}
+                  </Label>
+                  <Select
+                    id={`csv-map-${field.field}`}
+                    onChange={(event) =>
+                      updateCsvMapping(field.field, event.target.value)
+                    }
+                    value={csvImport.mapping[field.field]?.toString() ?? ""}
+                  >
+                    <option value="">Unmapped</option>
+                    {csvImport.headers.map((header, index) => (
+                      <option key={`${header}-${index}`} value={index}>
+                        {header || `Column ${index + 1}`}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <div className="space-y-2">
+                <Label htmlFor="csv-default-source">Fallback source</Label>
+                <Select
+                  id="csv-default-source"
+                  onChange={(event) =>
+                    setCsvDefaultSourceId(event.target.value)
+                  }
+                  value={csvDefaultSourceId}
+                >
+                  <option value="">CSV source or single source</option>
+                  {sources.map((source) => (
+                    <option key={source.id} value={source.id}>
+                      {source.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button
+                className="self-end"
+                onClick={importCsvTransactions}
+                type="button"
+              >
+                <Upload aria-hidden="true" className="h-4 w-4" />
+                Import rows
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       <div className="space-y-2 rounded-md border border-destructive/40 p-3">
         <Label htmlFor="wipe-confirm">Danger zone</Label>

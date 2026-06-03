@@ -1,0 +1,180 @@
+import type { AppLockSettings } from "@/lib/finance/types";
+import {
+  BACKUP_APP,
+  parseBackup,
+  serializeBackup,
+  type ParseBackupResult,
+  type UrdfiBackup,
+} from "@/lib/finance/backup";
+import {
+  APP_LOCK_KDF_ITERATIONS,
+  decryptText,
+  deriveAppLockKey,
+  encryptText,
+  normalizePassphrase,
+} from "@/lib/security/app-lock";
+
+const SALT_BYTES = 16;
+
+export const ENCRYPTED_BACKUP_APP = "urdfi-encrypted";
+export const ENCRYPTED_BACKUP_FORMAT = `${BACKUP_APP}-backup-json-v1`;
+
+export interface UrdfiEncryptedBackup {
+  app: typeof ENCRYPTED_BACKUP_APP;
+  encryption: {
+    algorithm: "AES-GCM";
+    dataFormat: typeof ENCRYPTED_BACKUP_FORMAT;
+    kdf: AppLockSettings["kdf"];
+    payload: {
+      ciphertext: string;
+      iv: string;
+    };
+  };
+  exportedAt: string;
+  schemaVersion: number;
+}
+
+function bytesToBase64(bytes: Uint8Array) {
+  let binary = "";
+
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+
+  return btoa(binary);
+}
+
+function randomBytes(length: number) {
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+function createBackupKdf(): AppLockSettings["kdf"] {
+  return {
+    hash: "SHA-256",
+    iterations: APP_LOCK_KDF_ITERATIONS,
+    name: "PBKDF2",
+    salt: bytesToBase64(randomBytes(SALT_BYTES)),
+  };
+}
+
+export function serializeEncryptedBackup(backup: UrdfiEncryptedBackup) {
+  return JSON.stringify(backup, null, 2);
+}
+
+export async function createEncryptedBackup(input: {
+  backup: UrdfiBackup;
+  passphrase: string;
+}): Promise<UrdfiEncryptedBackup> {
+  const passphrase = normalizePassphrase(input.passphrase);
+  const kdf = createBackupKdf();
+  const key = await deriveAppLockKey(passphrase, kdf);
+  const payload = await encryptText(serializeBackup(input.backup), key);
+
+  return {
+    app: ENCRYPTED_BACKUP_APP,
+    encryption: {
+      algorithm: "AES-GCM",
+      dataFormat: ENCRYPTED_BACKUP_FORMAT,
+      kdf,
+      payload,
+    },
+    exportedAt: input.backup.exportedAt,
+    schemaVersion: input.backup.schemaVersion,
+  };
+}
+
+export type ParseEncryptedBackupResult =
+  | { backup: UrdfiEncryptedBackup; ok: true }
+  | { error: string; ok: false };
+
+export function parseEncryptedBackup(text: string): ParseEncryptedBackupResult {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { error: "File is not valid JSON.", ok: false };
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return { error: "Encrypted backup is not an object.", ok: false };
+  }
+
+  const candidate = parsed as Record<string, unknown>;
+
+  if (candidate.app !== ENCRYPTED_BACKUP_APP) {
+    return { error: "This file is not an encrypted UrdFi backup.", ok: false };
+  }
+
+  if (typeof candidate.schemaVersion !== "number") {
+    return { error: "Encrypted backup is missing a schema version.", ok: false };
+  }
+
+  if (typeof candidate.exportedAt !== "string") {
+    return { error: "Encrypted backup is missing an export date.", ok: false };
+  }
+
+  const encryption = candidate.encryption;
+
+  if (!encryption || typeof encryption !== "object") {
+    return { error: "Encrypted backup is missing encryption metadata.", ok: false };
+  }
+
+  const encryptionObject = encryption as Record<string, unknown>;
+  const kdf = encryptionObject.kdf;
+  const payload = encryptionObject.payload;
+
+  if (
+    encryptionObject.algorithm !== "AES-GCM" ||
+    encryptionObject.dataFormat !== ENCRYPTED_BACKUP_FORMAT ||
+    !kdf ||
+    typeof kdf !== "object" ||
+    !payload ||
+    typeof payload !== "object"
+  ) {
+    return { error: "Encrypted backup metadata is not supported.", ok: false };
+  }
+
+  const kdfObject = kdf as Record<string, unknown>;
+  const payloadObject = payload as Record<string, unknown>;
+
+  if (
+    kdfObject.name !== "PBKDF2" ||
+    kdfObject.hash !== "SHA-256" ||
+    typeof kdfObject.iterations !== "number" ||
+    typeof kdfObject.salt !== "string" ||
+    typeof payloadObject.ciphertext !== "string" ||
+    typeof payloadObject.iv !== "string"
+  ) {
+    return { error: "Encrypted backup key data is malformed.", ok: false };
+  }
+
+  return {
+    backup: candidate as unknown as UrdfiEncryptedBackup,
+    ok: true,
+  };
+}
+
+export async function decryptEncryptedBackup(input: {
+  encryptedBackup: UrdfiEncryptedBackup;
+  passphrase: string;
+}): Promise<ParseBackupResult> {
+  const passphrase = normalizePassphrase(input.passphrase);
+
+  try {
+    const key = await deriveAppLockKey(
+      passphrase,
+      input.encryptedBackup.encryption.kdf,
+    );
+    const plaintext = await decryptText(
+      input.encryptedBackup.encryption.payload,
+      key,
+    );
+
+    return parseBackup(plaintext);
+  } catch {
+    return { error: "Backup passphrase did not match.", ok: false };
+  }
+}
