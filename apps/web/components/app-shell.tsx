@@ -6,6 +6,7 @@ import {
   ChartPie,
   Home,
   LayoutGrid,
+  Lock,
   PiggyBank,
   ReceiptText,
   Settings,
@@ -16,8 +17,11 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { AppLockScreen } from "@/components/app-lock-screen";
 import { FirstRunWizard } from "@/components/first-run-wizard";
+import { useFinance } from "@/components/finance-provider";
 import { UrdFiLogo } from "@/components/logo";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const DESKTOP_NAV = [
@@ -50,6 +54,8 @@ function isActive(pathname: string, href: string) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const { isAppLockEnabled, isAppLocked, lockApp } = useFinance();
+  const content = isAppLocked ? <AppLockScreen /> : children;
 
   return (
     <>
@@ -78,14 +84,40 @@ export function AppShell({ children }: { children: ReactNode }) {
               );
             })}
           </nav>
+          {isAppLockEnabled && !isAppLocked ? (
+            <div className="mt-4 px-3">
+              <Button
+                className="w-full justify-start"
+                onClick={lockApp}
+                type="button"
+                variant="outline"
+              >
+                <Lock aria-hidden="true" className="h-4 w-4" />
+                Lock
+              </Button>
+            </div>
+          ) : null}
         </aside>
 
         <div className="min-w-0 pb-20 lg:pb-0">
           <header className="sticky top-0 z-30 border-b bg-background/88 px-4 py-3 backdrop-blur lg:hidden">
-            <UrdFiLogo />
+            <div className="flex items-center justify-between gap-3">
+              <UrdFiLogo />
+              {isAppLockEnabled && !isAppLocked ? (
+                <Button
+                  aria-label="Lock UrdFi"
+                  onClick={lockApp}
+                  size="icon"
+                  type="button"
+                  variant="outline"
+                >
+                  <Lock aria-hidden="true" className="h-4 w-4" />
+                </Button>
+              ) : null}
+            </div>
           </header>
           <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-            {children}
+            {content}
           </main>
         </div>
       </div>
@@ -111,7 +143,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      <FirstRunWizard />
+      {isAppLocked ? null : <FirstRunWizard />}
     </>
   );
 }

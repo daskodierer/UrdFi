@@ -2,15 +2,23 @@
 
 import {
   Check,
+  Clock,
   Download,
   KeyRound,
+  Lock,
   Moon,
   Paintbrush,
+  Shield,
   Sun,
   Trash2,
   Upload,
 } from "lucide-react";
-import { useRef, useState, type ChangeEvent } from "react";
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +41,7 @@ import {
   DEFAULT_GEMINI_API_KEY,
   DEFAULT_RECEIPT_OCR_MODEL,
 } from "@/lib/receipts/ocr-config";
+import { DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES } from "@/lib/security/app-lock";
 import { cn } from "@/lib/utils";
 
 const THEME_OPTIONS: Array<{
@@ -110,6 +119,218 @@ function GeminiKeyControls({
         </div>
       </div>
     </>
+  );
+}
+
+function AppLockControls() {
+  const {
+    disableAppLock,
+    lockApp,
+    setupAppLock,
+    settings,
+    updateAppLockIdleTimeout,
+  } = useFinance();
+  const enabled = Boolean(settings.appLock?.enabled);
+  const savedIdleMinutes = String(
+    settings.appLock?.idleTimeoutMinutes ??
+      DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
+  );
+  const [passphrase, setPassphrase] = useState("");
+  const [confirmPassphrase, setConfirmPassphrase] = useState("");
+  const [disablePassphrase, setDisablePassphrase] = useState("");
+  const [idleMinutesDraft, setIdleMinutesDraft] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const idleMinutes = idleMinutesDraft ?? savedIdleMinutes;
+
+  async function onEnable(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setStatus(null);
+
+    if (passphrase !== confirmPassphrase) {
+      setStatus("Passphrases do not match.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    const result = await setupAppLock({
+      idleTimeoutMinutes: Number(idleMinutes),
+      passphrase,
+    });
+
+    if (result.ok) {
+      setPassphrase("");
+      setConfirmPassphrase("");
+      setIdleMinutesDraft(null);
+      setStatus("App lock enabled.");
+    } else {
+      setStatus(result.error ?? "App lock could not be enabled.");
+    }
+
+    setIsSubmitting(false);
+  }
+
+  async function onDisable(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setStatus(null);
+    setIsSubmitting(true);
+
+    const result = await disableAppLock({ passphrase: disablePassphrase });
+
+    if (result.ok) {
+      setDisablePassphrase("");
+      setStatus("App lock disabled.");
+    } else {
+      setStatus(result.error ?? "App lock could not be disabled.");
+    }
+
+    setIsSubmitting(false);
+  }
+
+  async function onSaveIdleTimeout() {
+    setStatus(null);
+    await updateAppLockIdleTimeout(Number(idleMinutes));
+    setIdleMinutesDraft(null);
+    setStatus("Idle timeout saved.");
+  }
+
+  return (
+    <CardContent className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <Shield aria-hidden="true" className="h-4 w-4 text-primary" />
+          <div>
+            <p className="text-sm font-medium">Passphrase lock</p>
+            <p className="text-xs text-muted-foreground">
+              {enabled
+                ? `Auto-locks after ${settings.appLock?.idleTimeoutMinutes} minutes idle`
+                : "Off for this browser"}
+            </p>
+          </div>
+        </div>
+        <Badge>{enabled ? "Enabled" : "Off"}</Badge>
+      </div>
+
+      {enabled ? (
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+            <div className="space-y-2">
+              <Label htmlFor="idle-timeout">
+                <Clock aria-hidden="true" className="mr-2 inline h-4 w-4" />
+                Idle timeout
+              </Label>
+              <Input
+                id="idle-timeout"
+                min={1}
+                onChange={(event) => setIdleMinutesDraft(event.target.value)}
+                type="number"
+                value={idleMinutes}
+              />
+            </div>
+            <Button
+              className="self-end"
+              onClick={onSaveIdleTimeout}
+              type="button"
+              variant="outline"
+            >
+              <Check aria-hidden="true" className="h-4 w-4" />
+              Save
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={lockApp} type="button" variant="outline">
+              <Lock aria-hidden="true" className="h-4 w-4" />
+              Lock now
+            </Button>
+          </div>
+
+          <form className="space-y-3" onSubmit={onDisable}>
+            <div className="space-y-2">
+              <Label htmlFor="disable-lock-passphrase">
+                Current passphrase
+              </Label>
+              <Input
+                autoComplete="current-password"
+                id="disable-lock-passphrase"
+                onChange={(event) =>
+                  setDisablePassphrase(event.target.value)
+                }
+                type="password"
+                value={disablePassphrase}
+              />
+            </div>
+            <Button
+              disabled={isSubmitting || disablePassphrase.trim().length === 0}
+              type="submit"
+              variant="destructive"
+            >
+              <Trash2 aria-hidden="true" className="h-4 w-4" />
+              Disable lock
+            </Button>
+          </form>
+        </div>
+      ) : (
+        <form className="space-y-4" onSubmit={onEnable}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="new-lock-passphrase">Passphrase</Label>
+              <Input
+                autoComplete="new-password"
+                id="new-lock-passphrase"
+                onChange={(event) => setPassphrase(event.target.value)}
+                type="password"
+                value={passphrase}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="confirm-lock-passphrase">Confirm</Label>
+              <Input
+                autoComplete="new-password"
+                id="confirm-lock-passphrase"
+                onChange={(event) =>
+                  setConfirmPassphrase(event.target.value)
+                }
+                type="password"
+                value={confirmPassphrase}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+            <div className="space-y-2">
+              <Label htmlFor="new-idle-timeout">Idle timeout</Label>
+              <Input
+                id="new-idle-timeout"
+                min={1}
+                onChange={(event) => setIdleMinutesDraft(event.target.value)}
+                type="number"
+                value={idleMinutes}
+              />
+            </div>
+            <Button
+              className="self-end"
+              disabled={
+                isSubmitting ||
+                passphrase.trim().length === 0 ||
+                confirmPassphrase.trim().length === 0
+              }
+              type="submit"
+            >
+              <KeyRound aria-hidden="true" className="h-4 w-4" />
+              Enable
+            </Button>
+          </div>
+        </form>
+      )}
+
+      <p className="text-xs text-muted-foreground">
+        The passphrase is not recoverable. Wiping browser site data removes
+        both the local lock and local records.
+      </p>
+
+      {status ? <Badge>{status}</Badge> : null}
+    </CardContent>
   );
 }
 
@@ -367,6 +588,16 @@ export default function SettingsPage() {
               updateSettings={updateSettings}
             />
           </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>App Lock</CardTitle>
+            <CardDescription>
+              Passphrase gate and idle lock for this browser.
+            </CardDescription>
+          </CardHeader>
+          <AppLockControls />
         </Card>
 
         <Card className="lg:col-span-2">

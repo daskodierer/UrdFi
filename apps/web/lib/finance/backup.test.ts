@@ -17,6 +17,22 @@ function snapshot(): FinanceSnapshot {
     recurringRules: [],
     settings: {
       accentColor: "#0f766e",
+      appLock: {
+        createdAt: "2026-06-03T00:00:00.000Z",
+        enabled: true,
+        idleTimeoutMinutes: 10,
+        kdf: {
+          hash: "SHA-256",
+          iterations: 210000,
+          name: "PBKDF2",
+          salt: "salt",
+        },
+        keyCheck: {
+          ciphertext: "ciphertext",
+          iv: "iv",
+        },
+        updatedAt: "2026-06-03T00:00:00.000Z",
+      },
       firstRunComplete: true,
       primaryCurrency: "USD",
       receiptOcrApiKey: "secret-key",
@@ -29,7 +45,7 @@ function snapshot(): FinanceSnapshot {
 }
 
 describe("backup", () => {
-  test("createBackup strips the API key and stamps app + version", () => {
+  test("createBackup strips local secrets and stamps app + version", () => {
     const backup = createBackup({
       exportedAt: "2026-06-03T00:00:00.000Z",
       schemaVersion: 6,
@@ -38,8 +54,10 @@ describe("backup", () => {
 
     expect(backup.app).toBe(BACKUP_APP);
     expect(backup.schemaVersion).toBe(6);
+    expect(backup.data.settings.appLock).toBe(null);
     expect(backup.data.settings.receiptOcrApiKey).toBe("");
     // the source snapshot must not be mutated
+    expect(snapshot().settings.appLock === null).toBe(false);
     expect(snapshot().settings.receiptOcrApiKey).toBe("secret-key");
   });
 

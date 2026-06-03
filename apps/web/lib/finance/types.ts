@@ -16,6 +16,26 @@ export type TransactionType =
 
 export type ThemeMode = "light" | "dark" | "system";
 
+export type AppLockKdfName = "PBKDF2";
+export type AppLockKdfHash = "SHA-256";
+
+export interface AppLockSettings {
+  createdAt: string;
+  enabled: boolean;
+  idleTimeoutMinutes: number;
+  kdf: {
+    hash: AppLockKdfHash;
+    iterations: number;
+    name: AppLockKdfName;
+    salt: string;
+  };
+  keyCheck: {
+    ciphertext: string;
+    iv: string;
+  };
+  updatedAt: string;
+}
+
 export type SourceIcon =
   | "wallet"
   | "landmark"
@@ -228,6 +248,7 @@ export interface RecurringOccurrenceRecord {
 }
 
 export interface FinanceSettings {
+  appLock: AppLockSettings | null;
   primaryCurrency: string;
   themeMode: ThemeMode;
   accentColor: string;

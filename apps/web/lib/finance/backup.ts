@@ -33,11 +33,17 @@ export function createBackup(input: {
   schemaVersion: number;
   snapshot: FinanceSnapshot;
 }): UrdfiBackup {
+  const settings = {
+    ...input.snapshot.settings,
+    appLock: null,
+    receiptOcrApiKey: "",
+  };
+
   return {
     app: BACKUP_APP,
     data: {
       ...input.snapshot,
-      settings: { ...input.snapshot.settings, receiptOcrApiKey: "" },
+      settings,
     },
     exportedAt: input.exportedAt,
     schemaVersion: input.schemaVersion,

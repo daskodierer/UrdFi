@@ -197,6 +197,10 @@ async function readSettings() {
   }
 }
 
+export async function loadFinanceSettings(): Promise<FinanceSettings> {
+  return readSettings();
+}
+
 export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
   if (!isBrowser()) {
     return {
