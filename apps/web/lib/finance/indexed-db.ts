@@ -24,6 +24,10 @@ const DB_NAME = "urdfi";
 const DB_VERSION = 6;
 const SETTINGS_KEY = "settings";
 
+// Stamped into exports so an import can refuse a backup from an incompatible
+// on-disk schema (there is no cross-version migration framework yet).
+export const FINANCE_SCHEMA_VERSION = DB_VERSION;
+
 type StoreName =
   | "settings"
   | "sources"
@@ -364,4 +368,102 @@ export async function saveReceiptScan(scan: ReceiptScan) {
 
 export async function saveReceiptImages(images: ReceiptImage[]) {
   await Promise.all(images.map((image) => put<ReceiptImage>("receiptImages", image)));
+}
+
+const DATA_STORES: StoreName[] = [
+  "settings",
+  "sources",
+  "categories",
+  "transactions",
+  "categoryRules",
+  "people",
+  "coverExpenses",
+  "coverParticipants",
+  "coverSettlements",
+  "budgets",
+  "fxRates",
+  "recurringRules",
+  "recurringOccurrences",
+  "receiptScans",
+  "receiptImages",
+];
+
+function transactionDone(tx: IDBTransaction) {
+  return new Promise<void>((resolve, reject) => {
+    tx.addEventListener("complete", () => resolve());
+    tx.addEventListener("error", () => reject(tx.error));
+    tx.addEventListener("abort", () => reject(tx.error));
+  });
+}
+
+export async function clearAllData() {
+  if (!isBrowser()) {
+    return;
+  }
+
+  const db = await openDatabase();
+
+  try {
+    const tx = db.transaction(DATA_STORES, "readwrite");
+
+    for (const store of DATA_STORES) {
+      tx.objectStore(store).clear();
+    }
+
+    await transactionDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
+// Atomically replaces all persisted data with a snapshot (used by backup
+// import). Clears every store first — including the receipt-scan archive, which
+// is not part of the snapshot — then writes the snapshot in a single
+// transaction so a failure rolls back rather than leaving a half-written DB.
+export async function replaceAllData(snapshot: FinanceSnapshot) {
+  if (!isBrowser()) {
+    return;
+  }
+
+  const db = await openDatabase();
+
+  try {
+    const tx = db.transaction(DATA_STORES, "readwrite");
+
+    for (const store of DATA_STORES) {
+      tx.objectStore(store).clear();
+    }
+
+    tx.objectStore("settings").put({
+      key: SETTINGS_KEY,
+      value: snapshot.settings,
+    } satisfies SettingsRecord);
+
+    const writes: Array<[StoreName, Array<{ id: string }>]> = [
+      ["sources", snapshot.sources],
+      ["categories", snapshot.categories],
+      ["transactions", snapshot.transactions],
+      ["categoryRules", snapshot.categoryRules],
+      ["people", snapshot.people],
+      ["coverExpenses", snapshot.coverExpenses],
+      ["coverParticipants", snapshot.coverParticipants],
+      ["coverSettlements", snapshot.coverSettlements],
+      ["budgets", snapshot.budgets],
+      ["fxRates", snapshot.fxRates],
+      ["recurringRules", snapshot.recurringRules],
+      ["recurringOccurrences", snapshot.recurringOccurrences],
+    ];
+
+    for (const [store, records] of writes) {
+      const objectStore = tx.objectStore(store);
+
+      for (const record of records) {
+        objectStore.put(record);
+      }
+    }
+
+    await transactionDone(tx);
+  } finally {
+    db.close();
+  }
 }

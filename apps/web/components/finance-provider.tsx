@@ -27,7 +27,10 @@ import {
   deleteRecurringRuleRecord,
   deleteSourceRecord,
   deleteTransactionRecord,
+  clearAllData,
+  FINANCE_SCHEMA_VERSION,
   loadFinanceSnapshot,
+  replaceAllData,
   saveBudget,
   saveCategories,
   saveCategory,
@@ -43,6 +46,7 @@ import {
   saveSource,
   saveTransaction,
 } from "@/lib/finance/indexed-db";
+import { createBackup, type UrdfiBackup } from "@/lib/finance/backup";
 import type {
   Budget,
   BudgetInput,
@@ -55,6 +59,7 @@ import type {
   CoverSettlement,
   CoverSettlementInput,
   FinanceSettings,
+  FinanceSnapshot,
   FxRate,
   Person,
   PersonInput,
@@ -105,7 +110,11 @@ type FinanceContextValue = {
   deleteSource: (id: string) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
+  exportBackup: () => UrdfiBackup;
   fxRates: FxRate[];
+  importBackup: (
+    backup: UrdfiBackup,
+  ) => Promise<{ error?: string; ok: boolean }>;
   isFirstRun: boolean;
   isLoading: boolean;
   markRecurringOccurrencePaid: (input: {
@@ -129,6 +138,7 @@ type FinanceContextValue = {
   }) => Promise<void>;
   setupFirstRun: (input: FirstRunInput) => Promise<void>;
   sources: Source[];
+  wipeAll: () => Promise<void>;
   transactions: Transaction[];
   updateBudget: (id: string, input: BudgetInput) => Promise<void>;
   updateCategory: (id: string, input: CategoryInput) => Promise<void>;
@@ -239,6 +249,91 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     },
     [settings],
   );
+
+  const buildSnapshot = useCallback(
+    (): FinanceSnapshot => ({
+      budgets,
+      categories,
+      categoryRules,
+      coverExpenses,
+      coverParticipants,
+      coverSettlements,
+      fxRates,
+      people,
+      recurringOccurrences,
+      recurringRules,
+      settings,
+      sources,
+      transactions,
+    }),
+    [
+      budgets,
+      categories,
+      categoryRules,
+      coverExpenses,
+      coverParticipants,
+      coverSettlements,
+      fxRates,
+      people,
+      recurringOccurrences,
+      recurringRules,
+      settings,
+      sources,
+      transactions,
+    ],
+  );
+
+  const exportBackup = useCallback(
+    () =>
+      createBackup({
+        exportedAt: nowIso(),
+        schemaVersion: FINANCE_SCHEMA_VERSION,
+        snapshot: buildSnapshot(),
+      }),
+    [buildSnapshot],
+  );
+
+  const importBackup = useCallback(
+    async (backup: UrdfiBackup) => {
+      if (backup.schemaVersion !== FINANCE_SCHEMA_VERSION) {
+        return {
+          error: `Backup is from data version ${backup.schemaVersion}; this app uses ${FINANCE_SCHEMA_VERSION}.`,
+          ok: false,
+        };
+      }
+
+      // Replace all data, but keep the locally configured API key (backups
+      // strip it). refresh() re-hydrates state from the rewritten store. The
+      // transaction is atomic, so a failure rolls back; surface it as a clean
+      // error rather than an unhandled rejection in the UI.
+      try {
+        await replaceAllData({
+          ...backup.data,
+          settings: {
+            ...backup.data.settings,
+            receiptOcrApiKey: settings.receiptOcrApiKey,
+          },
+        });
+        await refresh();
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? `Import failed: ${error.message}`
+              : "Import failed: the backup could not be written.",
+          ok: false,
+        };
+      }
+
+      return { ok: true };
+    },
+    [refresh, settings.receiptOcrApiKey],
+  );
+
+  const wipeAll = useCallback(async () => {
+    await clearAllData();
+    await refresh();
+  }, [refresh]);
 
   const addSource = useCallback(async (input: SourceInput) => {
     const timestamp = nowIso();
@@ -916,7 +1011,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteSource,
       deleteTransaction,
       error,
+      exportBackup,
       fxRates,
+      importBackup,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
       markRecurringOccurrencePaid,
@@ -939,6 +1036,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       updateSettings,
       updateSource,
       updateTransaction,
+      wipeAll,
     }),
     [
       addBudget,
@@ -964,7 +1062,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteSource,
       deleteTransaction,
       error,
+      exportBackup,
       fxRates,
+      importBackup,
       isLoading,
       markRecurringOccurrencePaid,
       people,
@@ -986,6 +1086,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       updateSettings,
       updateSource,
       updateTransaction,
+      wipeAll,
     ],
   );
 

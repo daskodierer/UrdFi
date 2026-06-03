@@ -1,0 +1,86 @@
+import { describe, expect, test } from "bun:test";
+
+import { BACKUP_APP, createBackup, parseBackup, serializeBackup } from "./backup";
+import type { FinanceSnapshot } from "./types";
+
+function snapshot(): FinanceSnapshot {
+  return {
+    budgets: [],
+    categories: [],
+    categoryRules: [],
+    coverExpenses: [],
+    coverParticipants: [],
+    coverSettlements: [],
+    fxRates: [],
+    people: [],
+    recurringOccurrences: [],
+    recurringRules: [],
+    settings: {
+      accentColor: "#0f766e",
+      firstRunComplete: true,
+      primaryCurrency: "USD",
+      receiptOcrApiKey: "secret-key",
+      receiptOcrModel: "gemini-3.1-flash-lite",
+      themeMode: "system",
+    },
+    sources: [],
+    transactions: [],
+  };
+}
+
+describe("backup", () => {
+  test("createBackup strips the API key and stamps app + version", () => {
+    const backup = createBackup({
+      exportedAt: "2026-06-03T00:00:00.000Z",
+      schemaVersion: 6,
+      snapshot: snapshot(),
+    });
+
+    expect(backup.app).toBe(BACKUP_APP);
+    expect(backup.schemaVersion).toBe(6);
+    expect(backup.data.settings.receiptOcrApiKey).toBe("");
+    // the source snapshot must not be mutated
+    expect(snapshot().settings.receiptOcrApiKey).toBe("secret-key");
+  });
+
+  test("serialize then parse round-trips a valid backup", () => {
+    const backup = createBackup({
+      exportedAt: "2026-06-03T00:00:00.000Z",
+      schemaVersion: 6,
+      snapshot: snapshot(),
+    });
+    const result = parseBackup(serializeBackup(backup));
+
+    expect(result.ok).toBe(true);
+
+    if (result.ok) {
+      expect(result.backup).toEqual(backup);
+    }
+  });
+
+  test("parseBackup rejects non-JSON, foreign files, and malformed data", () => {
+    expect(parseBackup("not json").ok).toBe(false);
+    expect(parseBackup(JSON.stringify({ app: "other" })).ok).toBe(false);
+    expect(
+      parseBackup(
+        JSON.stringify({ app: BACKUP_APP, data: { settings: {} }, schemaVersion: 6 }),
+      ).ok,
+    ).toBe(false);
+  });
+
+  test("parseBackup rejects array records that are not id-keyed objects", () => {
+    const valid = createBackup({
+      exportedAt: "2026-06-03T00:00:00.000Z",
+      schemaVersion: 6,
+      snapshot: snapshot(),
+    });
+    // A structurally-plausible but garbage array would otherwise reach the DB
+    // and throw against the `id` keyPath during import.
+    const poisoned = {
+      ...valid,
+      data: { ...valid.data, sources: [1] },
+    };
+
+    expect(parseBackup(JSON.stringify(poisoned)).ok).toBe(false);
+  });
+});

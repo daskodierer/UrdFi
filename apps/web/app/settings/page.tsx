@@ -1,7 +1,16 @@
 "use client";
 
-import { Check, KeyRound, Moon, Paintbrush, Sun, Trash2 } from "lucide-react";
-import { useState } from "react";
+import {
+  Check,
+  Download,
+  KeyRound,
+  Moon,
+  Paintbrush,
+  Sun,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { useRef, useState, type ChangeEvent } from "react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ACCENT_SWATCHES } from "@/lib/colors";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
+import { parseBackup, serializeBackup } from "@/lib/finance/backup";
 import type { FinanceSettings, ThemeMode } from "@/lib/finance/types";
 import {
   DEFAULT_GEMINI_API_KEY,
@@ -100,6 +110,124 @@ function GeminiKeyControls({
         </div>
       </div>
     </>
+  );
+}
+
+function DataControls() {
+  const { exportBackup, importBackup, wipeAll } = useFinance();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [wipeText, setWipeText] = useState("");
+
+  function downloadBackup() {
+    const backup = exportBackup();
+    const blob = new Blob([serializeBackup(backup)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.download = `urdfi-backup-${backup.exportedAt.slice(0, 10)}.json`;
+    anchor.href = url;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    setStatus("Backup downloaded.");
+  }
+
+  async function onImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+
+    event.target.value = "";
+
+    if (!file) {
+      return;
+    }
+
+    const result = parseBackup(await file.text());
+
+    if (!result.ok) {
+      setStatus(result.error);
+      return;
+    }
+
+    if (
+      !window.confirm(
+        "Importing replaces ALL current data on this device. Continue?",
+      )
+    ) {
+      return;
+    }
+
+    const outcome = await importBackup(result.backup);
+
+    setStatus(
+      outcome.ok ? "Backup imported." : (outcome.error ?? "Import failed."),
+    );
+  }
+
+  async function onWipe() {
+    await wipeAll();
+    setWipeText("");
+    setStatus("All local data wiped.");
+  }
+
+  return (
+    <CardContent className="space-y-4">
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={downloadBackup} type="button" variant="outline">
+          <Download aria-hidden="true" className="h-4 w-4" />
+          Export JSON
+        </Button>
+        <Button
+          onClick={() => fileInputRef.current?.click()}
+          type="button"
+          variant="outline"
+        >
+          <Upload aria-hidden="true" className="h-4 w-4" />
+          Import JSON
+        </Button>
+        <input
+          accept="application/json,.json"
+          className="sr-only"
+          onChange={onImportFile}
+          ref={fileInputRef}
+          type="file"
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Export is a full JSON backup (your Gemini key is never included). Import
+        replaces all data on this device.
+      </p>
+
+      <div className="space-y-2 rounded-md border border-destructive/40 p-3">
+        <Label htmlFor="wipe-confirm">Danger zone</Label>
+        <p className="text-xs text-muted-foreground">
+          Type WIPE to erase all local data. This cannot be undone.
+        </p>
+        <div className="flex gap-2">
+          <Input
+            autoComplete="off"
+            id="wipe-confirm"
+            onChange={(event) => setWipeText(event.target.value)}
+            placeholder="WIPE"
+            value={wipeText}
+          />
+          <Button
+            disabled={wipeText.trim() !== "WIPE"}
+            onClick={onWipe}
+            type="button"
+            variant="destructive"
+          >
+            <Trash2 aria-hidden="true" className="h-4 w-4" />
+            Wipe all
+          </Button>
+        </div>
+      </div>
+
+      {status ? <Badge>{status}</Badge> : null}
+    </CardContent>
   );
 }
 
@@ -246,12 +374,7 @@ export default function SettingsPage() {
             <CardTitle>Data</CardTitle>
             <CardDescription>Backup, import, and wipe controls.</CardDescription>
           </CardHeader>
-          <CardContent>
-            <Button disabled type="button" variant="outline">
-              <Trash2 aria-hidden="true" className="h-4 w-4" />
-              Wipe all
-            </Button>
-          </CardContent>
+          <DataControls />
         </Card>
       </div>
     </div>
