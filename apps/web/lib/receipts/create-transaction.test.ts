@@ -1,0 +1,75 @@
+import { describe, expect, test } from "bun:test";
+
+import { createCoverFromReceipt } from "./create-transaction";
+import type { ReceiptScanResult } from "./schema";
+
+function scanResult(): ReceiptScanResult {
+  return {
+    currency: "USD",
+    items: [],
+    memberTotals: [
+      { personName: "Me", totalDue: 30 },
+      { personName: "Alice", totalDue: 40 },
+      { personName: "Ben", totalDue: 30 },
+    ],
+    merchant: "Dinner",
+    receipts: [],
+    totalPaid: 100,
+  };
+}
+
+describe("createCoverFromReceipt", () => {
+  test("maps member totals to amount-mode participants, marks me, links people", () => {
+    const cover = createCoverFromReceipt({
+      date: "2026-06-10",
+      meName: "Me",
+      people: [{ id: "p-alice", name: "alice" }],
+      scan: scanResult(),
+      transactionId: "txn-1",
+    });
+
+    expect(cover.transactionId).toBe("txn-1");
+    expect(cover.totalAmount).toBe(100);
+    expect(cover.currency).toBe("USD");
+    expect(cover.title).toBe("Dinner");
+    expect(cover.reminderDays).toBe(7);
+    expect(cover.participants).toEqual([
+      {
+        isMe: true,
+        personId: undefined,
+        personName: "Me",
+        shareAmount: 30,
+        splitMode: "amount",
+        splitValue: 30,
+      },
+      {
+        isMe: false,
+        personId: "p-alice",
+        personName: "Alice",
+        shareAmount: 40,
+        splitMode: "amount",
+        splitValue: 40,
+      },
+      {
+        isMe: false,
+        personId: undefined,
+        personName: "Ben",
+        shareAmount: 30,
+        splitMode: "amount",
+        splitValue: 30,
+      },
+    ]);
+  });
+
+  test("no me selected means no participant is flagged isMe", () => {
+    const cover = createCoverFromReceipt({
+      date: "2026-06-10",
+      scan: scanResult(),
+      transactionId: "txn-2",
+    });
+
+    expect(cover.participants.every((participant) => !participant.isMe)).toBe(
+      true,
+    );
+  });
+});

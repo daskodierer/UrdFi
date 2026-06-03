@@ -42,7 +42,10 @@ import {
   RECEIPT_PARSER_VERSION,
   normalizeModelReceiptOutput,
 } from "@/lib/receipts/parser";
-import { createTransactionFromReceipt } from "@/lib/receipts/create-transaction";
+import {
+  createCoverFromReceipt,
+  createTransactionFromReceipt,
+} from "@/lib/receipts/create-transaction";
 import {
   DEFAULT_GEMINI_API_KEY,
   DEFAULT_RECEIPT_OCR_MODEL,
@@ -174,9 +177,11 @@ function createAssignment(personName = "Me"): ReceiptSplitAssignment {
 
 export default function ReceiptScanPage() {
   const {
+    addCoverExpense,
     addTransaction,
     categories,
     isLoading,
+    people,
     settings,
     sources,
     updateSettings,
@@ -192,6 +197,8 @@ export default function ReceiptScanPage() {
   const [sourceId, setSourceId] = useState(activeSources[0]?.id ?? "");
   const [categoryId, setCategoryId] = useState("");
   const [date, setDate] = useState(todayInputValue());
+  const [createCover, setCreateCover] = useState(false);
+  const [meName, setMeName] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState(
     settings.receiptOcrApiKey || DEFAULT_GEMINI_API_KEY,
@@ -217,6 +224,17 @@ export default function ReceiptScanPage() {
     () => splitMemberNames(memberDraft),
     [memberDraft],
   );
+  const owedToMe = useMemo(() => {
+    if (!scan) {
+      return 0;
+    }
+
+    const me = meName.trim().toLowerCase();
+
+    return scan.memberTotals
+      .filter((member) => member.personName.trim().toLowerCase() !== me)
+      .reduce((total, member) => total + member.totalDue, 0);
+  }, [meName, scan]);
 
   function applyScan(nextScan: ReceiptScanResult, rawResponse?: unknown) {
     const names = getScanMemberNames(nextScan);
@@ -224,6 +242,12 @@ export default function ReceiptScanPage() {
     setScan(nextScan);
     setMemberDraft(names.length > 0 ? names.join(", ") : "Me");
     setRawModelResponse(rawResponse);
+    setMeName(
+      nextScan.memberTotals.find(
+        (member) => member.personName.trim().toLowerCase() === "me",
+      )?.personName ?? "",
+    );
+    setCreateCover(nextScan.memberTotals.length > 1);
   }
 
   function importShareText() {
@@ -485,7 +509,7 @@ export default function ReceiptScanPage() {
       }),
       saveReceiptImages(receiptImages),
     ]);
-    await addTransaction(
+    const transaction = await addTransaction(
       createTransactionFromReceipt({
         categoryId: categoryId || undefined,
         date,
@@ -495,7 +519,21 @@ export default function ReceiptScanPage() {
       }),
       { learnCategory: false },
     );
-    setStatus("Transaction created.");
+
+    if (createCover && scan.memberTotals.length > 0) {
+      await addCoverExpense(
+        createCoverFromReceipt({
+          date,
+          meName: meName || undefined,
+          people,
+          scan,
+          transactionId: transaction.id,
+        }),
+      );
+      setStatus("Expense and Cover created.");
+    } else {
+      setStatus("Transaction created.");
+    }
   }
 
   return (
@@ -937,6 +975,65 @@ export default function ReceiptScanPage() {
             </CardContent>
           </Card>
 
+          {scan && scan.memberTotals.length > 0 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Split the bill</CardTitle>
+                <CardDescription>
+                  Track who owes you with a Cover linked to this expense.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    checked={createCover}
+                    className="h-4 w-4 rounded border-input accent-primary"
+                    onChange={(event) => setCreateCover(event.target.checked)}
+                    type="checkbox"
+                  />
+                  Create a Cover from this split
+                </label>
+
+                {createCover ? (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="scan-me">You are</Label>
+                      <Select
+                        id="scan-me"
+                        onChange={(event) => setMeName(event.target.value)}
+                        value={meName}
+                      >
+                        <option value="">I only paid (everyone owes me)</option>
+                        {scan.memberTotals.map((member) => (
+                          <option
+                            key={member.personName}
+                            value={member.personName}
+                          >
+                            {member.personName}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border p-3 text-sm">
+                      <span className="text-muted-foreground">
+                        Owed back to you
+                      </span>
+                      <span className="font-semibold">
+                        {formatMoney(owedToMe, scan.currency)}
+                      </span>
+                    </div>
+                    {people.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        Tip: add people in Contacts to link debts to a saved
+                        person.
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader>
               <CardTitle>Review</CardTitle>
@@ -1023,7 +1120,9 @@ export default function ReceiptScanPage() {
 
               {selectedSource ? (
                 <p className="text-xs text-muted-foreground">
-                  Saved as a full expense in {selectedSource.name}.
+                  {createCover && scan && scan.memberTotals.length > 0
+                    ? `Saved as a full expense in ${selectedSource.name}, plus a Cover for the split.`
+                    : `Saved as a full expense in ${selectedSource.name}.`}
                 </p>
               ) : null}
             </CardContent>
