@@ -177,6 +177,16 @@ function createAssignment(personName = "Me"): ReceiptSplitAssignment {
   };
 }
 
+function addNameToDraft(current: string, name: string) {
+  const names = splitMemberNames(current);
+
+  if (names.some((item) => item.toLowerCase() === name.toLowerCase())) {
+    return current;
+  }
+
+  return [...names, name].join(", ");
+}
+
 export default function ReceiptScanPage() {
   const {
     addCoverExpense,
@@ -190,6 +200,7 @@ export default function ReceiptScanPage() {
   } = useFinance();
   const activeSources = sources.filter((source) => !source.archived);
   const activeCategories = categories.filter((category) => !category.archived);
+  const activePeople = people.filter((person) => !person.archived);
   const [textImport, setTextImport] = useState("");
   const [jsonImport, setJsonImport] = useState("");
   const [images, setImages] = useState<SelectedReceiptImage[]>([]);
@@ -507,6 +518,10 @@ export default function ReceiptScanPage() {
     );
 
     setScan(recomputeScanWithItems(scan, nextItems));
+  }
+
+  function addSavedPersonToMembers(name: string) {
+    setMemberDraft((current) => addNameToDraft(current, name));
   }
 
   function addCustomItem() {
@@ -828,6 +843,28 @@ export default function ReceiptScanPage() {
                     placeholder="Me, Alice, Ben"
                     value={memberDraft}
                   />
+                  {activePeople.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {activePeople.map((person) => (
+                        <Button
+                          key={person.id}
+                          onClick={() => addSavedPersonToMembers(person.name)}
+                          size="sm"
+                          type="button"
+                          variant="outline"
+                        >
+                          {person.name}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <datalist id="scan-member-options">
+                    {["Me", ...activePeople.map((person) => person.name)].map(
+                      (name) => (
+                        <option key={name} value={name} />
+                      ),
+                    )}
+                  </datalist>
                 </div>
 
                 {scan.items.length > 0 ? (
@@ -920,6 +957,7 @@ export default function ReceiptScanPage() {
                             >
                               <Input
                                 aria-label="Person"
+                                list="scan-member-options"
                                 onChange={(event) =>
                                   updateAssignment(item.id, index, {
                                     personName: event.target.value,

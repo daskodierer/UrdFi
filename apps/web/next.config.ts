@@ -6,6 +6,7 @@ import type { NextConfig } from "next";
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const nextConfig = {
+  allowedDevOrigins: ["127.0.0.1"],
   output: "export",
   trailingSlash: true,
   turbopack: {

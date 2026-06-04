@@ -1,0 +1,32 @@
+{
+  "appVersion": "1",
+  "appVersionCode": 1,
+  "backgroundColor": "#f8fafc",
+  "display": "standalone",
+  "enableNotifications": false,
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": {
+      "enabled": false
+    }
+  },
+  "host": "urdfi.pages.dev",
+  "iconUrl": "https://urdfi.pages.dev/icons/urdfi-512.png",
+  "launcherName": "UrdFi",
+  "name": "UrdFi",
+  "navigationColor": "#f8fafc",
+  "navigationColorDark": "#020617",
+  "navigationDividerColor": "#cbd5e1",
+  "navigationDividerColorDark": "#334155",
+  "orientation": "portrait-primary",
+  "packageId": "app.urdfi.twa",
+  "shortcuts": [],
+  "signingKey": {
+    "alias": "urdfi",
+    "path": "./signing/urdfi-release.keystore"
+  },
+  "splashScreenFadeOutDuration": 300,
+  "startUrl": "/",
+  "themeColor": "#0f766e",
+  "themeColorDark": "#0f766e"
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { CalendarRange, ChartPie, RefreshCcw, WalletCards } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { CategoryPie } from "@/components/charts/category-pie";
 import { FlowLineChart } from "@/components/charts/flow-line";
@@ -47,10 +47,17 @@ function defaultRange() {
 }
 
 export default function ReportsPage() {
-  const { categories, fxRates, refreshFxRate, settings, sources, transactions } =
-    useFinance();
+  const {
+    categories,
+    fxRates,
+    refreshFxRate,
+    settings,
+    sources,
+    transactions,
+  } = useFinance();
   const [status, setStatus] = useState<string | null>(null);
   const [range, setRange] = useState(defaultRange);
+  const autoFetchedPairs = useRef(new Set<string>());
   const targetCurrency = settings.primaryCurrency;
   const activeSources = sources.filter((source) => !source.archived);
 
@@ -123,6 +130,59 @@ export default function ReportsPage() {
     ...flow.missingPairs,
     ...sourceSummary.missingPairs,
   ]);
+  const missingPairSnapshot = missingPairs
+    .map((pair) => `${pair.id}:${pair.baseCurrency}:${pair.quoteCurrency}`)
+    .join("|");
+
+  useEffect(() => {
+    const pairsToFetch = missingPairSnapshot
+      ? missingPairSnapshot
+          .split("|")
+          .map((entry) => {
+            const [id, baseCurrency, quoteCurrency] = entry.split(":");
+
+            return { baseCurrency, id, quoteCurrency };
+          })
+          .filter((pair) => pair.id && !autoFetchedPairs.current.has(pair.id))
+      : [];
+
+    if (pairsToFetch.length === 0) {
+      return;
+    }
+
+    let active = true;
+
+    for (const pair of pairsToFetch) {
+      autoFetchedPairs.current.add(pair.id);
+    }
+
+    void (async () => {
+      setStatus("Fetching missing FX rates...");
+
+      for (const pair of pairsToFetch) {
+        try {
+          await refreshFxRate({
+            baseCurrency: pair.baseCurrency,
+            quoteCurrency: pair.quoteCurrency,
+          });
+
+          if (active) {
+            setStatus(`${pair.baseCurrency} to ${pair.quoteCurrency} saved.`);
+          }
+        } catch {
+          if (active) {
+            setStatus(
+              `${pair.baseCurrency} to ${pair.quoteCurrency} unavailable.`,
+            );
+          }
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [missingPairSnapshot, refreshFxRate]);
 
   async function refreshPair(pair: MissingFxPair) {
     setStatus(`Fetching ${pair.baseCurrency} to ${pair.quoteCurrency}...`);
@@ -183,7 +243,10 @@ export default function ReportsPage() {
             />
           </div>
           <div className="grid gap-1">
-            <label className="text-xs text-muted-foreground" htmlFor="report-to">
+            <label
+              className="text-xs text-muted-foreground"
+              htmlFor="report-to"
+            >
               To
             </label>
             <Input
@@ -355,7 +418,10 @@ export default function ReportsPage() {
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
-              <WalletCards aria-hidden="true" className="h-5 w-5 text-primary" />
+              <WalletCards
+                aria-hidden="true"
+                className="h-5 w-5 text-primary"
+              />
               <CardTitle>Source balances</CardTitle>
             </div>
             <CardDescription>Converted to {targetCurrency}.</CardDescription>

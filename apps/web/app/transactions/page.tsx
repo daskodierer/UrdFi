@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { useFinance } from "@/components/finance-provider";
@@ -157,7 +157,10 @@ function getTransactionCurrency(transaction: Transaction, sources: Source[]) {
   return source?.currency ?? transaction.currency;
 }
 
-function getCategoryName(categoryId: string | undefined, categories: Category[]) {
+function getCategoryName(
+  categoryId: string | undefined,
+  categories: Category[],
+) {
   return categories.find((category) => category.id === categoryId)?.name;
 }
 
@@ -186,7 +189,8 @@ function transactionMatchesFilters(
   categories: Category[],
 ) {
   const query = filters.query.trim().toLowerCase();
-  const categoryName = getCategoryName(transaction.categoryId, categories) ?? "";
+  const categoryName =
+    getCategoryName(transaction.categoryId, categories) ?? "";
   const searchable = [
     transaction.title,
     transaction.notes ?? "",
@@ -244,6 +248,7 @@ export default function TransactionsPage() {
   const [bulkCategoryId, setBulkCategoryId] = useState("");
   const [bulkSourceId, setBulkSourceId] = useState("");
   const [fxStatus, setFxStatus] = useState<string | null>(null);
+  const autoFetchedFxPairs = useRef(new Set<string>());
 
   const effectiveSourceId = form.sourceId || defaultSource?.id || "";
   const source = sources.find((item) => item.id === effectiveSourceId);
@@ -255,6 +260,8 @@ export default function TransactionsPage() {
     source !== undefined &&
     destinationSource !== undefined &&
     source.currency !== destinationSource.currency;
+  const sourceCurrency = source?.currency;
+  const destinationCurrency = destinationSource?.currency;
   const fxLookup = transferNeedsFx
     ? getFxRateLookup({
         baseCurrency: source.currency,
@@ -289,7 +296,9 @@ export default function TransactionsPage() {
   );
   const allTags = useMemo(
     () =>
-      Array.from(new Set(transactions.flatMap((transaction) => transaction.tags)))
+      Array.from(
+        new Set(transactions.flatMap((transaction) => transaction.tags)),
+      )
         .filter(Boolean)
         .sort((a, b) => a.localeCompare(b)),
     [transactions],
@@ -309,6 +318,67 @@ export default function TransactionsPage() {
         (!transferNeedsFx ||
           parseAmount(form.destinationAmount) > 0 ||
           fxLookup !== undefined)));
+
+  useEffect(() => {
+    if (
+      !transferNeedsFx ||
+      !sourceCurrency ||
+      !destinationCurrency ||
+      fxLookup
+    ) {
+      return;
+    }
+
+    const pairKey = `${sourceCurrency}_${destinationCurrency}`;
+
+    if (autoFetchedFxPairs.current.has(pairKey)) {
+      return;
+    }
+
+    autoFetchedFxPairs.current.add(pairKey);
+    let active = true;
+
+    setFxStatus(`Fetching ${sourceCurrency} to ${destinationCurrency}...`);
+
+    void refreshFxRate({
+      baseCurrency: sourceCurrency,
+      quoteCurrency: destinationCurrency,
+    })
+      .then((rate) => {
+        if (!active) {
+          return;
+        }
+
+        const amount = parseAmount(form.amount);
+
+        if (rate && amount > 0) {
+          setForm((current) => ({
+            ...current,
+            destinationAmount: String(
+              roundCurrencyAmount(amount * rate.rate, destinationCurrency),
+            ),
+          }));
+        }
+
+        setFxStatus("Rate saved.");
+      })
+      .catch(() => {
+        if (active) {
+          setFxStatus("Rate unavailable; enter received amount manually.");
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    destinationCurrency,
+    form.amount,
+    fxLookup,
+    refreshFxRate,
+    sourceCurrency,
+    transferNeedsFx,
+  ]);
 
   function updateForm(partial: Partial<TransactionFormState>) {
     setForm((current) => ({
@@ -381,7 +451,8 @@ export default function TransactionsPage() {
 
     return {
       amount,
-      categoryId: form.type === "transfer" ? undefined : form.categoryId || undefined,
+      categoryId:
+        form.type === "transfer" ? undefined : form.categoryId || undefined,
       currency: source?.currency ?? settings.primaryCurrency,
       date: form.date,
       destinationAmount,
@@ -516,12 +587,19 @@ export default function TransactionsPage() {
             <div>
               <h1 className="text-2xl font-semibold">Transactions</h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                {editingTransaction ? editingTransaction.title : "Add transaction"}
+                {editingTransaction
+                  ? editingTransaction.title
+                  : "Add transaction"}
               </p>
             </div>
           </div>
           {editingId ? (
-            <Button onClick={resetForm} size="sm" type="button" variant="outline">
+            <Button
+              onClick={resetForm}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
               <Plus aria-hidden="true" className="h-4 w-4" />
               New
             </Button>
@@ -567,7 +645,9 @@ export default function TransactionsPage() {
               </Label>
               <Select
                 id="transaction-source"
-                onChange={(event) => updateForm({ sourceId: event.target.value })}
+                onChange={(event) =>
+                  updateForm({ sourceId: event.target.value })
+                }
                 value={effectiveSourceId}
               >
                 <option value="">Select source</option>
@@ -635,7 +715,8 @@ export default function TransactionsPage() {
             {form.type === "transfer" ? (
               <div className="space-y-2">
                 <Label htmlFor="transaction-destination-amount">
-                  Received {destinationSource ? `(${destinationSource.currency})` : ""}
+                  Received{" "}
+                  {destinationSource ? `(${destinationSource.currency})` : ""}
                 </Label>
                 <Input
                   id="transaction-destination-amount"
@@ -720,7 +801,9 @@ export default function TransactionsPage() {
               <Label htmlFor="transaction-tags">Tags</Label>
               <Input
                 id="transaction-tags"
-                onChange={(event) => updateForm({ tagsText: event.target.value })}
+                onChange={(event) =>
+                  updateForm({ tagsText: event.target.value })
+                }
                 placeholder="work, weekend"
                 value={form.tagsText}
               />
@@ -761,7 +844,10 @@ export default function TransactionsPage() {
             {form.photos.length > 0 ? (
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
                 {form.photos.map((photo) => (
-                  <div className="group relative overflow-hidden rounded-md border" key={photo.id}>
+                  <div
+                    className="group relative overflow-hidden rounded-md border"
+                    key={photo.id}
+                  >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       alt=""
@@ -952,7 +1038,12 @@ export default function TransactionsPage() {
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <Button onClick={toggleAllVisible} size="sm" type="button" variant="outline">
+              <Button
+                onClick={toggleAllVisible}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
                 <CheckSquare aria-hidden="true" className="h-4 w-4" />
                 Select visible
               </Button>
@@ -987,7 +1078,9 @@ export default function TransactionsPage() {
                 ))}
               </Select>
               <Button
-                disabled={!selectedIds.size || (!bulkCategoryId && !bulkSourceId)}
+                disabled={
+                  !selectedIds.size || (!bulkCategoryId && !bulkSourceId)
+                }
                 onClick={applyBulkEdit}
                 size="sm"
                 type="button"
@@ -1025,7 +1118,9 @@ export default function TransactionsPage() {
 
               return (
                 <Card
-                  className={cn(isSelected && "border-primary ring-1 ring-primary")}
+                  className={cn(
+                    isSelected && "border-primary ring-1 ring-primary",
+                  )}
                   key={transaction.id}
                 >
                   <CardHeader className="pb-3">
@@ -1039,7 +1134,10 @@ export default function TransactionsPage() {
                       />
                       <div className="flex min-w-0 flex-1 items-start gap-3">
                         {category ? (
-                          <IconBadge color={category.color} icon={category.icon} />
+                          <IconBadge
+                            color={category.color}
+                            icon={category.icon}
+                          />
                         ) : (
                           <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
                             <AppIcon name="receipt" />
@@ -1050,11 +1148,16 @@ export default function TransactionsPage() {
                             <CardTitle className="truncate">
                               {transaction.title}
                             </CardTitle>
-                            <Badge>{TYPE_LABELS[transaction.type as CoreTransactionType]}</Badge>
+                            <Badge>
+                              {
+                                TYPE_LABELS[
+                                  transaction.type as CoreTransactionType
+                                ]
+                              }
+                            </Badge>
                           </div>
                           <CardDescription>
-                            {new Date(transaction.date).toLocaleDateString()}{" "}
-                            -{" "}
+                            {new Date(transaction.date).toLocaleDateString()} -{" "}
                             {sourceForTransaction?.name ?? "Missing source"}
                             {destinationForTransaction
                               ? ` -> ${destinationForTransaction.name}`

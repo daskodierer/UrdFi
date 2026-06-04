@@ -6,6 +6,9 @@ const APP_SHELL = [
   "/",
   "/offline.html",
   "/manifest.webmanifest",
+  "/icons/urdfi-192.png",
+  "/icons/urdfi-512.png",
+  "/icons/maskable-512.png",
   "/icons/urdfi.svg",
   "/icons/maskable.svg",
 ];

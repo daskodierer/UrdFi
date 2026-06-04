@@ -15,7 +15,11 @@
     "build": "bun run --filter @urdfi/web build",
     "lint": "bun run --filter @urdfi/web lint",
     "test": "bun run --filter @urdfi/web test",
+    "test:e2e": "bun run --filter @urdfi/web test:e2e",
     "typecheck": "bun run --filter @urdfi/web typecheck",
-    "format": "bun run --filter @urdfi/web format"
+    "format": "bun run --filter @urdfi/web format",
+    "twa:init": "bunx @bubblewrap/cli init --manifest https://urdfi.pages.dev/manifest.webmanifest",
+    "twa:build": "bunx @bubblewrap/cli build",
+    "twa:validate": "bunx @bubblewrap/cli validate"
   }
 }
