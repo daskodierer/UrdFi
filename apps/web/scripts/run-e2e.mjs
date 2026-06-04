@@ -1,12 +1,39 @@
+import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 
 const appRoot = new URL("..", import.meta.url);
 const appRootPath = fileURLToPath(appRoot);
+const nextEnvPath = fileURLToPath(new URL("next-env.d.ts", appRoot));
 const next = fileURLToPath(new URL("node_modules/.bin/next.exe", appRoot));
 const playwright = fileURLToPath(
   new URL("node_modules/.bin/playwright.exe", appRoot),
 );
-const serverUrl = "http://127.0.0.1:3000";
+const nextEnvBefore = await Bun.file(nextEnvPath).text().catch(() => null);
+
+async function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port =
+        typeof address === "object" && address ? address.port : undefined;
+
+      server.close(() => {
+        if (port) {
+          resolve(port);
+        } else {
+          reject(new Error("Could not choose a local E2E port."));
+        }
+      });
+    });
+  });
+}
+
+const serverPort = String(Bun.env.URDFI_E2E_PORT || (await findFreePort()));
+const serverUrl = `http://127.0.0.1:${serverPort}`;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -30,11 +57,38 @@ async function waitForServer() {
   throw new Error(`Timed out waiting for ${serverUrl}.`);
 }
 
-const server = Bun.spawn([next, "dev", "--hostname", "127.0.0.1"], {
+async function stopServer(server) {
+  if (process.platform === "win32") {
+    const stop = Bun.spawn(
+      ["taskkill", "/PID", String(server.pid), "/T", "/F"],
+      {
+        stderr: "inherit",
+        stdout: "inherit",
+      },
+    );
+
+    await stop.exited;
+
+    return;
+  }
+
+  server.kill();
+
+  try {
+    await server.exited;
+  } catch {
+    // Process may already be gone.
+  }
+}
+
+const server = Bun.spawn(
+  [next, "dev", "--hostname", "127.0.0.1", "--port", serverPort],
+  {
   cwd: appRootPath,
   stderr: "inherit",
   stdout: "inherit",
-});
+  },
+);
 
 let exitCode = 1;
 
@@ -45,6 +99,7 @@ try {
     cwd: appRootPath,
     env: {
       ...Bun.env,
+      URDFI_E2E_BASE_URL: serverUrl,
       URDFI_E2E_EXTERNAL_SERVER: "1",
     },
     stderr: "inherit",
@@ -53,12 +108,10 @@ try {
 
   exitCode = await tests.exited;
 } finally {
-  server.kill();
+  await stopServer(server);
 
-  try {
-    await server.exited;
-  } catch {
-    // Process may already be gone on Windows.
+  if (nextEnvBefore !== null) {
+    await Bun.write(nextEnvPath, nextEnvBefore);
   }
 }
 

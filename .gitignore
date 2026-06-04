@@ -8,6 +8,7 @@ out
 # build output
 dist
 coverage
+test-results
 *.tsbuildinfo
 *.log
 

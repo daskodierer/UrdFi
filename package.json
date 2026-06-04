@@ -18,6 +18,8 @@
     "test:e2e": "bun run --filter @urdfi/web test:e2e",
     "typecheck": "bun run --filter @urdfi/web typecheck",
     "format": "bun run --filter @urdfi/web format",
+    "twa:preflight": "bun apps/android/scripts/preflight.mjs",
+    "twa:sync-assetlinks": "bun apps/android/scripts/sync-assetlinks.mjs",
     "twa:init": "bunx @bubblewrap/cli init --manifest https://urdfi.pages.dev/manifest.webmanifest",
     "twa:build": "bunx @bubblewrap/cli build",
     "twa:validate": "bunx @bubblewrap/cli validate"
