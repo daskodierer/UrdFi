@@ -33,7 +33,9 @@ import {
   loadFinanceSettings,
   loadFinanceSnapshot,
   loadAutoBackupDirectory,
+  loadReceiptArchive,
   replaceAllData,
+  setRecordEncryptionKey,
   saveBudget,
   saveCategories,
   saveCategory,
@@ -79,13 +81,18 @@ import { fetchFxRate, getFxRateId } from "@/lib/fx/rates";
 import { createId, nowIso } from "@/lib/id";
 import {
   APP_LOCK_MIN_PASSPHRASE_LENGTH,
+  createWebAuthnUnlockSettings,
   createAppLockSettings,
+  deriveAppLockKey,
   normalizeIdleTimeoutMinutes,
   normalizePassphrase,
-  verifyAppLockPassphrase,
+  unlockAppLockKey,
+  unlockAppLockKeyWithWebAuthn,
 } from "@/lib/security/app-lock";
 
 type FirstRunInput = {
+  idleTimeoutMinutes: number;
+  passphrase: string;
   primaryCurrency: string;
   source: SourceInput;
 };
@@ -122,18 +129,16 @@ type FinanceContextValue = {
   deleteSource: (id: string) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
-  exportBackup: () => UrdfiBackup;
+  exportBackup: () => Promise<UrdfiBackup>;
   fxRates: FxRate[];
   importBackup: (
     backup: UrdfiBackup,
-  ) => Promise<{ error?: string; ok: boolean }>;
-  disableAppLock: (
-    input: { passphrase: string },
   ) => Promise<{ error?: string; ok: boolean }>;
   isAppLockEnabled: boolean;
   isAppLocked: boolean;
   isFirstRun: boolean;
   isLoading: boolean;
+  isSecuritySetupRequired: boolean;
   lockApp: () => void;
   markRecurringOccurrencePaid: (input: {
     occurrenceDate: string;
@@ -145,22 +150,28 @@ type FinanceContextValue = {
     baseCurrency: string;
     quoteCurrency: string;
   }) => Promise<FxRate | undefined>;
-  runAutoBackup: (
-    options?: { requestPermission?: boolean },
-  ) => Promise<{ error?: string; ok: boolean }>;
+  runAutoBackup: (options?: {
+    requestPermission?: boolean;
+  }) => Promise<{ error?: string; ok: boolean }>;
   recurringOccurrences: RecurringOccurrenceRecord[];
   recurringRules: RecurringRule[];
   seedCategories: () => Promise<void>;
   settleCoverParticipant: (input: CoverSettlementInput) => Promise<void>;
   settings: FinanceSettings;
-  setupAppLock: (
-    input: { idleTimeoutMinutes: number; passphrase: string },
-  ) => Promise<{ error?: string; ok: boolean }>;
+  setupAppLock: (input: {
+    idleTimeoutMinutes: number;
+    passphrase: string;
+  }) => Promise<{ error?: string; ok: boolean }>;
+  setupWebAuthnUnlock: (input: {
+    passphrase: string;
+  }) => Promise<{ error?: string; ok: boolean }>;
   skipRecurringOccurrence: (input: {
     occurrenceDate: string;
     ruleId: string;
   }) => Promise<void>;
-  setupFirstRun: (input: FirstRunInput) => Promise<void>;
+  setupFirstRun: (
+    input: FirstRunInput,
+  ) => Promise<{ error?: string; ok: boolean }>;
   sources: Source[];
   wipeAll: () => Promise<void>;
   transactions: Transaction[];
@@ -176,16 +187,20 @@ type FinanceContextValue = {
     input: TransactionInput,
     options?: { learnCategory?: boolean },
   ) => Promise<void>;
-  unlockApp: (
-    input: { passphrase: string },
-  ) => Promise<{ error?: string; ok: boolean }>;
+  unlockApp: (input: {
+    passphrase: string;
+  }) => Promise<{ error?: string; ok: boolean }>;
+  unlockAppWithWebAuthn: () => Promise<{ error?: string; ok: boolean }>;
+  clearWebAuthnUnlock: () => Promise<void>;
 };
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
 
 function applyTheme(settings: FinanceSettings) {
   const root = document.documentElement;
-  const preferredDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const preferredDark = window.matchMedia(
+    "(prefers-color-scheme: dark)",
+  ).matches;
   const isDark =
     settings.themeMode === "dark" ||
     (settings.themeMode === "system" && preferredDark);
@@ -209,9 +224,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     RecurringOccurrenceRecord[]
   >([]);
   const [coverExpenses, setCoverExpenses] = useState<CoverExpense[]>([]);
-  const [coverParticipants, setCoverParticipants] = useState<CoverParticipant[]>(
-    [],
-  );
+  const [coverParticipants, setCoverParticipants] = useState<
+    CoverParticipant[]
+  >([]);
   const [coverSettlements, setCoverSettlements] = useState<CoverSettlement[]>(
     [],
   );
@@ -252,31 +267,39 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     setCoverSettlements(snapshot.coverSettlements);
   }, []);
 
-  const refresh = useCallback(async (options?: { unlocked?: boolean }) => {
-    setIsLoading(true);
-    setError(null);
+  const refresh = useCallback(
+    async (options?: { unlocked?: boolean }) => {
+      setIsLoading(true);
+      setError(null);
 
-    try {
-      const nextSettings = await loadFinanceSettings();
-      const canReadData =
-        !nextSettings.appLock?.enabled || options?.unlocked || isAppUnlocked;
+      try {
+        const nextSettings = await loadFinanceSettings();
+        const requiresSecuritySetup =
+          nextSettings.firstRunComplete && !nextSettings.appLock?.enabled;
+        const canReadData =
+          !requiresSecuritySetup &&
+          (!nextSettings.appLock?.enabled ||
+            options?.unlocked ||
+            isAppUnlocked);
 
-      setSettings(nextSettings);
+        setSettings(nextSettings);
 
-      if (!canReadData) {
-        clearSensitiveState();
-        setIsAppUnlocked(false);
-        return;
+        if (!canReadData) {
+          clearSensitiveState();
+          setIsAppUnlocked(false);
+          return;
+        }
+
+        const snapshot = await loadFinanceSnapshot();
+        hydrateSnapshot(snapshot);
+      } catch {
+        setError("Local storage is unavailable.");
+      } finally {
+        setIsLoading(false);
       }
-
-      const snapshot = await loadFinanceSnapshot();
-      hydrateSnapshot(snapshot);
-    } catch {
-      setError("Local storage is unavailable.");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [clearSensitiveState, hydrateSnapshot, isAppUnlocked]);
+    },
+    [clearSensitiveState, hydrateSnapshot, isAppUnlocked],
+  );
 
   useEffect(() => {
     // IndexedDB hydration has to happen after the browser mounts.
@@ -301,12 +324,17 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   const isAppLockEnabled = Boolean(settings.appLock?.enabled);
   const isAppLocked = isAppLockEnabled && !isAppUnlocked;
+  const isSecuritySetupRequired =
+    settings.firstRunComplete && !settings.appLock?.enabled;
 
   const lockApp = useCallback(() => {
     if (!settings.appLock?.enabled) {
       return;
     }
 
+    // Drop the in-memory decryption key first so no write can land in cleartext
+    // while locked, then clear decrypted React state.
+    setRecordEncryptionKey(null);
     setAppLockError(null);
     setIsAppUnlocked(false);
     clearSensitiveState();
@@ -399,11 +427,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   );
 
   const exportBackup = useCallback(
-    () =>
+    async () =>
       createBackup({
         exportedAt: nowIso(),
         schemaVersion: FINANCE_SCHEMA_VERSION,
-        snapshot: buildSnapshot(),
+        // Merge the receipt archive (held in IndexedDB, not in memory) so the
+        // backup is a lossless round-trip.
+        snapshot: { ...buildSnapshot(), ...(await loadReceiptArchive()) },
       }),
     [buildSnapshot],
   );
@@ -426,7 +456,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
       try {
         await writeAutoBackupFile({
-          backup: exportBackup(),
+          backup: await exportBackup(),
           directory,
           requestPermission: options?.requestPermission,
         });
@@ -503,6 +533,10 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   );
 
   const wipeAll = useCallback(async () => {
+    // The lock is wiped along with the data, so drop the encryption key too;
+    // otherwise a stale key would encrypt fresh data with no way to unlock it.
+    setRecordEncryptionKey(null);
+    setIsAppUnlocked(false);
     await clearAllData();
     await refresh();
   }, [refresh]);
@@ -525,15 +559,29 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           now,
           passphrase,
         });
+        const key = await deriveAppLockKey(passphrase, appLock.kdf);
         const nextSettings: FinanceSettings = {
           ...settings,
           appLock,
         };
+        const archive = await loadReceiptArchive();
+        const snapshot = await loadFinanceSnapshot();
+
+        // Rewrite existing plaintext data directly into encrypted stores under
+        // the new key. This avoids a transient plaintext settings/API-key write.
+        setRecordEncryptionKey(key);
+        await replaceAllData({
+          ...snapshot,
+          ...archive,
+          settings: {
+            ...snapshot.settings,
+            ...nextSettings,
+          },
+        });
 
         setSettings(nextSettings);
         setIsAppUnlocked(true);
         setAppLockError(null);
-        await saveSettings(nextSettings);
 
         return { ok: true };
       } catch (error) {
@@ -558,15 +606,17 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       }
 
-      const valid = await verifyAppLockPassphrase(passphrase, settings.appLock);
+      const key = await unlockAppLockKey(passphrase, settings.appLock);
 
-      if (!valid) {
+      if (!key) {
         const message = "Passphrase did not match.";
         setAppLockError(message);
 
         return { error: message, ok: false };
       }
 
+      // Hold the key so reads can decrypt and writes re-encrypt this session.
+      setRecordEncryptionKey(key);
       setIsAppUnlocked(true);
       setAppLockError(null);
       await refresh({ unlocked: true });
@@ -576,35 +626,101 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [refresh, settings.appLock],
   );
 
-  const disableAppLock = useCallback(
+  const unlockAppWithWebAuthn = useCallback(async () => {
+    if (!settings.appLock?.enabled || !settings.appLock.webAuthn) {
+      return { error: "Biometric unlock is not configured.", ok: false };
+    }
+
+    try {
+      const key = await unlockAppLockKeyWithWebAuthn(settings.appLock);
+
+      if (!key) {
+        const message = "Biometric unlock failed.";
+        setAppLockError(message);
+        return { error: message, ok: false };
+      }
+
+      setRecordEncryptionKey(key);
+      setIsAppUnlocked(true);
+      setAppLockError(null);
+      await refresh({ unlocked: true });
+
+      return { ok: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Biometric unlock failed.";
+      setAppLockError(message);
+      return { error: message, ok: false };
+    }
+  }, [refresh, settings.appLock]);
+
+  const setupWebAuthnUnlock = useCallback(
     async (input: { passphrase: string }) => {
       const passphrase = normalizePassphrase(input.passphrase);
 
       if (!settings.appLock?.enabled) {
-        setIsAppUnlocked(true);
-        return { ok: true };
+        return { error: "Set up the passphrase lock first.", ok: false };
       }
 
-      const valid = await verifyAppLockPassphrase(passphrase, settings.appLock);
+      const key = await unlockAppLockKey(passphrase, settings.appLock);
 
-      if (!valid) {
+      if (!key) {
         return { error: "Passphrase did not match.", ok: false };
       }
 
-      const nextSettings: FinanceSettings = {
-        ...settings,
-        appLock: null,
-      };
+      try {
+        const now = nowIso();
+        const webAuthn = await createWebAuthnUnlockSettings({
+          appLock: settings.appLock,
+          now,
+          passphrase,
+        });
+        const nextSettings: FinanceSettings = {
+          ...settings,
+          appLock: {
+            ...settings.appLock,
+            updatedAt: now,
+            webAuthn,
+          },
+        };
 
-      setSettings(nextSettings);
-      setIsAppUnlocked(true);
-      setAppLockError(null);
-      await saveSettings(nextSettings);
+        setRecordEncryptionKey(key);
+        setSettings(nextSettings);
+        setIsAppUnlocked(true);
+        setAppLockError(null);
+        await saveSettings(nextSettings);
 
-      return { ok: true };
+        return { ok: true };
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Biometric unlock could not be enabled.",
+          ok: false,
+        };
+      }
     },
     [settings],
   );
+
+  const clearWebAuthnUnlock = useCallback(async () => {
+    if (!settings.appLock?.enabled) {
+      return;
+    }
+
+    const nextSettings: FinanceSettings = {
+      ...settings,
+      appLock: {
+        ...settings.appLock,
+        updatedAt: nowIso(),
+        webAuthn: null,
+      },
+    };
+
+    setSettings(nextSettings);
+    await saveSettings(nextSettings);
+  }, [settings]);
 
   const updateAppLockIdleTimeout = useCallback(
     async (minutes: number) => {
@@ -704,7 +820,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteCategory = useCallback(async (id: string) => {
-    setCategories((current) => current.filter((category) => category.id !== id));
+    setCategories((current) =>
+      current.filter((category) => category.id !== id),
+    );
     await deleteCategoryRecord(id);
   }, []);
 
@@ -986,7 +1104,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       input: TransactionInput,
       options: { learnCategory?: boolean } = {},
     ) => {
-      const existing = transactions.find((transaction) => transaction.id === id);
+      const existing = transactions.find(
+        (transaction) => transaction.id === id,
+      );
 
       if (!existing) {
         return;
@@ -1057,7 +1177,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       );
 
       setTransactions(nextTransactions);
-      await Promise.all(changed.map((transaction) => saveTransaction(transaction)));
+      await Promise.all(
+        changed.map((transaction) => saveTransaction(transaction)),
+      );
     },
     [sources, transactions],
   );
@@ -1088,7 +1210,10 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           record.occurrenceDate === input.occurrenceDate,
       );
 
-      if (existingOccurrence?.status === "paid" && existingOccurrence.transactionId) {
+      if (
+        existingOccurrence?.status === "paid" &&
+        existingOccurrence.transactionId
+      ) {
         return;
       }
 
@@ -1252,6 +1377,15 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   const setupFirstRun = useCallback(
     async (input: FirstRunInput) => {
+      const passphrase = normalizePassphrase(input.passphrase);
+
+      if (passphrase.length < APP_LOCK_MIN_PASSPHRASE_LENGTH) {
+        return {
+          error: `Use at least ${APP_LOCK_MIN_PASSPHRASE_LENGTH} characters.`,
+          ok: false,
+        };
+      }
+
       const timestamp = nowIso();
       const source: Source = {
         ...input.source,
@@ -1259,22 +1393,46 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         id: createId("src"),
         updatedAt: timestamp,
       };
-      const seeded = categories.length > 0 ? categories : createStarterCategories();
-      const nextSettings: FinanceSettings = {
-        ...settings,
-        firstRunComplete: true,
-        primaryCurrency: input.primaryCurrency,
-      };
+      const seeded =
+        categories.length > 0 ? categories : createStarterCategories();
 
-      setSettings(nextSettings);
-      setSources((current) => [...current, source]);
-      setCategories(seeded);
+      try {
+        const appLock = await createAppLockSettings({
+          idleTimeoutMinutes: input.idleTimeoutMinutes,
+          now: timestamp,
+          passphrase,
+        });
+        const key = await deriveAppLockKey(passphrase, appLock.kdf);
+        const nextSettings: FinanceSettings = {
+          ...settings,
+          appLock,
+          firstRunComplete: true,
+          primaryCurrency: input.primaryCurrency,
+        };
 
-      await Promise.all([
-        saveSettings(nextSettings),
-        saveSource(source),
-        categories.length > 0 ? Promise.resolve() : saveCategories(seeded),
-      ]);
+        setRecordEncryptionKey(key);
+        setSettings(nextSettings);
+        setSources((current) => [...current, source]);
+        setCategories(seeded);
+        setIsAppUnlocked(true);
+        setAppLockError(null);
+
+        await Promise.all([
+          saveSettings(nextSettings),
+          saveSource(source),
+          categories.length > 0 ? Promise.resolve() : saveCategories(seeded),
+        ]);
+
+        return { ok: true };
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? error.message
+              : "UrdFi setup could not be saved.",
+          ok: false,
+        };
+      }
     },
     [categories, settings],
   );
@@ -1305,7 +1463,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteRecurringRule,
       deleteSource,
       deleteTransaction,
-      disableAppLock,
+      clearWebAuthnUnlock,
       error,
       exportBackup,
       fxRates,
@@ -1314,6 +1472,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       isAppLocked,
       isFirstRun: !settings.firstRunComplete,
       isLoading,
+      isSecuritySetupRequired,
       lockApp,
       markRecurringOccurrencePaid,
       people,
@@ -1326,11 +1485,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       settleCoverParticipant,
       settings,
       setupAppLock,
+      setupWebAuthnUnlock,
       skipRecurringOccurrence,
       setupFirstRun,
       sources,
       transactions,
       unlockApp,
+      unlockAppWithWebAuthn,
       updateAppLockIdleTimeout,
       updateBudget,
       updateCategory,
@@ -1366,7 +1527,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       deleteRecurringRule,
       deleteSource,
       deleteTransaction,
-      disableAppLock,
+      clearWebAuthnUnlock,
       error,
       exportBackup,
       fxRates,
@@ -1374,6 +1535,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       isAppLockEnabled,
       isAppLocked,
       isLoading,
+      isSecuritySetupRequired,
       lockApp,
       markRecurringOccurrencePaid,
       people,
@@ -1386,11 +1548,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       settleCoverParticipant,
       settings,
       setupAppLock,
+      setupWebAuthnUnlock,
       skipRecurringOccurrence,
       setupFirstRun,
       sources,
       transactions,
       unlockApp,
+      unlockAppWithWebAuthn,
       updateAppLockIdleTimeout,
       updateBudget,
       updateCategory,

@@ -18,6 +18,7 @@ import {
 import type { ReactNode } from "react";
 
 import { AppLockScreen } from "@/components/app-lock-screen";
+import { AppSecuritySetupScreen } from "@/components/app-security-setup-screen";
 import { FirstRunWizard } from "@/components/first-run-wizard";
 import { useFinance } from "@/components/finance-provider";
 import { UrdFiLogo } from "@/components/logo";
@@ -54,8 +55,20 @@ function isActive(pathname: string, href: string) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { isAppLockEnabled, isAppLocked, lockApp } = useFinance();
-  const content = isAppLocked ? <AppLockScreen /> : children;
+  const {
+    error,
+    isAppLockEnabled,
+    isAppLocked,
+    isSecuritySetupRequired,
+    lockApp,
+  } = useFinance();
+  const content = isSecuritySetupRequired ? (
+    <AppSecuritySetupScreen />
+  ) : isAppLocked ? (
+    <AppLockScreen />
+  ) : (
+    children
+  );
 
   return (
     <>
@@ -117,6 +130,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </header>
           <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+            {error ? (
+              <div
+                className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                role="alert"
+              >
+                {error}
+              </div>
+            ) : null}
             {content}
           </main>
         </div>
@@ -143,7 +164,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      {isAppLocked ? null : <FirstRunWizard />}
+      {isAppLocked || isSecuritySetupRequired ? null : <FirstRunWizard />}
     </>
   );
 }

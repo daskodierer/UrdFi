@@ -1,31 +1,438 @@
 "use client";
 
 import Link from "next/link";
-import { ScanText } from "lucide-react";
+import { ClipboardPaste, ReceiptText, ScanText, Save } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
+import { useFinance } from "@/components/finance-provider";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { formatMoney } from "@/lib/currency";
+import {
+  createCoverFromReceipt,
+  createTransactionFromReceipt,
+} from "@/lib/receipts/create-transaction";
+import { parseShareDetailsText } from "@/lib/receipts/share-text";
+import type { ReceiptScanResult } from "@/lib/receipts/schema";
+
+const OCR_IFRAME_SRC = "/ocr/index.html";
+const RECEIPT_MESSAGE = "urdfi:receipt-scan-result";
+const SHARE_TEXT_MESSAGE = "urdfi:share-details-text";
+
+function todayInputValue() {
+  const date = new Date();
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+
+  return date.toISOString().slice(0, 10);
+}
+
+// Validates an untrusted postMessage payload into a ReceiptScanResult. The
+// create helpers only read currency/totalPaid/merchant/memberTotals, but we
+// require the full array shape so a malformed message is rejected at the door.
+function coerceScanResult(payload: unknown): ReceiptScanResult | null {
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+
+  const candidate = payload as Record<string, unknown>;
+
+  if (
+    typeof candidate.currency !== "string" ||
+    typeof candidate.totalPaid !== "number" ||
+    !Array.isArray(candidate.items) ||
+    !Array.isArray(candidate.receipts) ||
+    !Array.isArray(candidate.memberTotals)
+  ) {
+    return null;
+  }
+
+  return payload as ReceiptScanResult;
+}
+
+function detectMeName(scan: ReceiptScanResult) {
+  const me = scan.memberTotals.find((member) => /^me$/i.test(member.personName));
+
+  return me?.personName ?? scan.memberTotals[0]?.personName ?? "";
+}
 
 export default function OcrToolPage() {
+  const { addCoverExpense, addTransaction, categories, people, sources } =
+    useFinance();
+  const activeSources = sources.filter((source) => !source.archived);
+  const activeCategories = categories.filter((category) => !category.archived);
+  const activePeople = people.filter((person) => !person.archived);
+
+  const [iframeAvailable, setIframeAvailable] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [result, setResult] = useState<ReceiptScanResult | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [sourceId, setSourceId] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  const [date, setDate] = useState(todayInputValue);
+  const [meName, setMeName] = useState("");
+  const [createCover, setCreateCover] = useState(true);
+
+  const memberNames = useMemo(
+    () =>
+      result
+        ? Array.from(
+            new Set(result.memberTotals.map((member) => member.personName)),
+          )
+        : [],
+    [result],
+  );
+
+  // Detect whether a fallback OCR HTML app is actually bundled before showing a
+  // broken iframe. The native scanner remains the primary path either way.
+  useEffect(() => {
+    let active = true;
+
+    fetch(OCR_IFRAME_SRC, { method: "HEAD" })
+      .then((response) => {
+        if (active) {
+          setIframeAvailable(response.ok);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setIframeAvailable(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function acceptResult(scan: ReceiptScanResult, message: string) {
+    setResult(scan);
+    setSourceId((current) => current || activeSources[0]?.id || "");
+    setMeName(detectMeName(scan));
+    setCreateCover(scan.memberTotals.length > 0);
+    setStatus(message);
+  }
+
+  // Receive results from the iframe per the plan's postMessage contract. Only
+  // same-origin, versioned, shape-valid messages are accepted.
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== window.location.origin) {
+        return;
+      }
+
+      const data = event.data as Record<string, unknown> | null;
+
+      if (!data || typeof data !== "object" || data.version !== 1) {
+        return;
+      }
+
+      if (data.type === RECEIPT_MESSAGE) {
+        const scan = coerceScanResult(data.payload);
+
+        if (scan) {
+          acceptResult(scan, "Imported a receipt from the OCR tool.");
+        } else {
+          setStatus("Received an invalid receipt payload.");
+        }
+
+        return;
+      }
+
+      if (data.type === SHARE_TEXT_MESSAGE && typeof data.text === "string") {
+        acceptResult(
+          parseShareDetailsText(data.text),
+          "Imported share text from the OCR tool.",
+        );
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+
+    return () => window.removeEventListener("message", onMessage);
+    // acceptResult closes over setState setters only; safe to bind once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSources]);
+
+  function importPastedText() {
+    const parsed = parseShareDetailsText(pasteText);
+
+    if (parsed.memberTotals.length === 0 && parsed.totalPaid === 0) {
+      setStatus("Couldn't find any totals in that text.");
+      return;
+    }
+
+    acceptResult(parsed, "Parsed share text.");
+  }
+
+  async function createFromResult() {
+    if (!result || !sourceId) {
+      return;
+    }
+
+    const transaction = await addTransaction(
+      createTransactionFromReceipt({
+        categoryId: categoryId || undefined,
+        date,
+        scan: result,
+        sourceId,
+      }),
+      { learnCategory: false },
+    );
+
+    const withCover = createCover && result.memberTotals.length > 0;
+
+    if (withCover) {
+      await addCoverExpense(
+        createCoverFromReceipt({
+          date,
+          meName: meName || undefined,
+          people: activePeople.map((person) => ({
+            id: person.id,
+            name: person.name,
+          })),
+          scan: result,
+          transactionId: transaction.id,
+        }),
+      );
+    }
+
+    setResult(null);
+    setPasteText("");
+    setStatus(withCover ? "Created expense and cover." : "Created expense.");
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <ScanText aria-hidden="true" className="h-7 w-7 text-primary" />
         <div>
-          <h1 className="text-3xl font-semibold">Receipt scan</h1>
+          <h1 className="text-3xl font-semibold">Receipt scan (fallback)</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Fallback OCR tool placeholder.
+            Import from an external OCR tool, or paste shared bill text. The{" "}
+            <Link className="text-primary underline" href="/transactions/scan">
+              native scanner
+            </Link>{" "}
+            is the primary path.
           </p>
         </div>
       </div>
-      <EmptyState
-        action={
-          <Button asChild size="sm">
-            <Link href="/transactions/scan">Open native import</Link>
-          </Button>
-        }
-        title="No OCR iframe configured"
-      />
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>OCR tool</CardTitle>
+            <CardDescription>
+              An external HTML OCR app can send results here via postMessage.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {iframeAvailable ? (
+              <iframe
+                allow="clipboard-read; clipboard-write"
+                className="h-[560px] w-full rounded-md border"
+                sandbox="allow-scripts allow-same-origin allow-forms"
+                src={OCR_IFRAME_SRC}
+                title="Fallback receipt OCR"
+              />
+            ) : (
+              <EmptyState
+                action={
+                  <p className="max-w-sm text-sm text-muted-foreground">
+                    Drop an OCR web app at{" "}
+                    <code className="rounded bg-muted px-1">
+                      public/ocr/index.html
+                    </code>{" "}
+                    that posts a{" "}
+                    <code className="rounded bg-muted px-1">
+                      {RECEIPT_MESSAGE}
+                    </code>{" "}
+                    message, or paste shared bill text on the right.
+                  </p>
+                }
+                className="min-h-44"
+                title="No OCR tool bundled"
+              />
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Paste share text</CardTitle>
+            <CardDescription>
+              Paste the detailed/summary bill text copied from another device.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Textarea
+              className="min-h-44 font-mono text-xs"
+              onChange={(event) => setPasteText(event.target.value)}
+              placeholder={"Dinner\nAlex - Total due: $12.50\nSam - Total due: $9.00\nTotal Paid: $21.50"}
+              value={pasteText}
+            />
+            <Button
+              disabled={pasteText.trim().length === 0}
+              onClick={importPastedText}
+              type="button"
+              variant="outline"
+            >
+              <ClipboardPaste aria-hidden="true" className="h-4 w-4" />
+              Parse text
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+
+      {result ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{result.merchant ?? "Receipt"}</CardTitle>
+            <CardDescription>
+              {formatMoney(result.totalPaid, result.currency)} total ·{" "}
+              {result.memberTotals.length} members
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            {activeSources.length === 0 ? (
+              <p className="text-sm text-destructive">
+                Add a source first to record this expense.{" "}
+                <Link className="underline" href="/sources">
+                  Manage sources
+                </Link>
+                .
+              </p>
+            ) : null}
+
+            {result.memberTotals.length > 0 ? (
+              <ul className="space-y-1 text-sm">
+                {result.memberTotals.map((member) => (
+                  <li
+                    className="flex items-center justify-between gap-3"
+                    key={member.personName}
+                  >
+                    <span>{member.personName}</span>
+                    <span className="font-medium">
+                      {formatMoney(member.totalDue, result.currency)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="ocr-source">Paid from</Label>
+                <Select
+                  id="ocr-source"
+                  onChange={(event) => setSourceId(event.target.value)}
+                  value={sourceId}
+                >
+                  <option value="">Select source</option>
+                  {activeSources.map((source) => (
+                    <option key={source.id} value={source.id}>
+                      {source.name} ({source.currency})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="ocr-category">Category</Label>
+                <Select
+                  id="ocr-category"
+                  onChange={(event) => setCategoryId(event.target.value)}
+                  value={categoryId}
+                >
+                  <option value="">No category</option>
+                  {activeCategories.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="ocr-date">Date</Label>
+                <Input
+                  id="ocr-date"
+                  onChange={(event) => setDate(event.target.value)}
+                  type="date"
+                  value={date}
+                />
+              </div>
+
+              {createCover && memberNames.length > 0 ? (
+                <div className="space-y-2">
+                  <Label htmlFor="ocr-me">I am (payer)</Label>
+                  <Select
+                    id="ocr-me"
+                    onChange={(event) => setMeName(event.target.value)}
+                    value={meName}
+                  >
+                    <option value="">Not in the split</option>
+                    {memberNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+
+            {result.memberTotals.length > 0 ? (
+              <label className="flex items-center gap-3 rounded-md border p-3 text-sm">
+                <input
+                  checked={createCover}
+                  className="h-4 w-4"
+                  onChange={(event) => setCreateCover(event.target.checked)}
+                  type="checkbox"
+                />
+                Also create a Cover so members owe their share back
+              </label>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                disabled={!sourceId}
+                onClick={createFromResult}
+                type="button"
+              >
+                <Save aria-hidden="true" className="h-4 w-4" />
+                Create transaction
+              </Button>
+              <Button
+                onClick={() => setResult(null)}
+                type="button"
+                variant="ghost"
+              >
+                Discard
+              </Button>
+              <Button asChild type="button" variant="outline">
+                <Link href="/transactions">
+                  <ReceiptText aria-hidden="true" className="h-4 w-4" />
+                  Transactions
+                </Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {status ? <Badge>{status}</Badge> : null}
     </div>
   );
 }

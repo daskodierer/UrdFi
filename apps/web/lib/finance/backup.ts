@@ -26,6 +26,35 @@ const SNAPSHOT_ARRAY_KEYS = [
   "recurringOccurrences",
 ] as const;
 
+// The receipt archive is only present in backups taken after it was added, so
+// it is validated only when present (older backups stay importable).
+const OPTIONAL_SNAPSHOT_ARRAY_KEYS = ["receiptScans", "receiptImages"] as const;
+
+function validateIdKeyedArray(
+  value: unknown,
+  key: string,
+): { error: string; ok: false } | { ok: true } {
+  if (!Array.isArray(value)) {
+    return { error: `Backup data is missing "${key}".`, ok: false };
+  }
+
+  // Every record in these stores is keyed by a string `id`. Validate the
+  // element shape here so a structurally-plausible but garbage array (e.g.
+  // `[1]`) is rejected at the boundary instead of throwing later when
+  // replaceAllData writes it against the `id` keyPath.
+  for (const record of value) {
+    if (!record || typeof record !== "object") {
+      return { error: `Backup "${key}" has a non-object record.`, ok: false };
+    }
+
+    if (typeof (record as Record<string, unknown>).id !== "string") {
+      return { error: `Backup "${key}" has a record without an id.`, ok: false };
+    }
+  }
+
+  return { ok: true };
+}
+
 // Builds a backup, stripping secrets that must never leave the device. The
 // Gemini API key is intentionally cleared (it is a local credential, not data).
 export function createBackup(input: {
@@ -95,24 +124,22 @@ export function parseBackup(text: string): ParseBackupResult {
   }
 
   for (const key of SNAPSHOT_ARRAY_KEYS) {
-    const value = dataObject[key];
+    const result = validateIdKeyedArray(dataObject[key], key);
 
-    if (!Array.isArray(value)) {
-      return { error: `Backup data is missing "${key}".`, ok: false };
+    if (!result.ok) {
+      return result;
+    }
+  }
+
+  for (const key of OPTIONAL_SNAPSHOT_ARRAY_KEYS) {
+    if (dataObject[key] === undefined) {
+      continue;
     }
 
-    // Every record in these stores is keyed by a string `id`. Validate the
-    // element shape here so a structurally-plausible but garbage array (e.g.
-    // `[1]`) is rejected at the boundary instead of throwing later when
-    // replaceAllData writes it against the `id` keyPath.
-    for (const record of value) {
-      if (!record || typeof record !== "object") {
-        return { error: `Backup "${key}" has a non-object record.`, ok: false };
-      }
+    const result = validateIdKeyedArray(dataObject[key], key);
 
-      if (typeof (record as Record<string, unknown>).id !== "string") {
-        return { error: `Backup "${key}" has a record without an id.`, ok: false };
-      }
+    if (!result.ok) {
+      return result;
     }
   }
 

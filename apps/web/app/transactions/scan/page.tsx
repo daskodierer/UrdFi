@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   Camera,
   ClipboardPaste,
+  Copy,
   FileJson,
   KeyRound,
   Loader2,
@@ -32,10 +33,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/currency";
-import {
-  saveReceiptImages,
-  saveReceiptScan,
-} from "@/lib/finance/indexed-db";
+import { saveReceiptImages, saveReceiptScan } from "@/lib/finance/indexed-db";
 import type { TransactionPhoto } from "@/lib/finance/types";
 import { createId, nowIso } from "@/lib/id";
 import {
@@ -60,7 +58,10 @@ import type {
   ReceiptSplitAssignment,
   ReceiptSplitMode,
 } from "@/lib/receipts/schema";
-import { parseShareDetailsText } from "@/lib/receipts/share-text";
+import {
+  formatShareDetailsText,
+  parseShareDetailsText,
+} from "@/lib/receipts/share-text";
 
 const MAX_RECEIPT_IMAGES = 5;
 
@@ -83,6 +84,10 @@ function parseNumber(value: string) {
   const parsed = Number(value.replace(/,/g, ""));
 
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function parseOptionalNumber(value: string) {
+  return value.trim() === "" ? undefined : parseNumber(value);
 }
 
 function splitMemberNames(value: string) {
@@ -144,10 +149,7 @@ function imagesToTransactionPhotos(
   }));
 }
 
-function recomputeScanWithItems(
-  scan: ReceiptScanResult,
-  items: ReceiptItem[],
-) {
+function recomputeScanWithItems(scan: ReceiptScanResult, items: ReceiptItem[]) {
   return {
     ...computeReceiptSplit({
       currency: scan.currency,
@@ -211,13 +213,17 @@ export default function ReceiptScanPage() {
     settings.receiptOcrApiKey.trim() || DEFAULT_GEMINI_API_KEY.trim();
   const keyPromptOpen = showKeyPrompt || (!isLoading && !configuredApiKey);
   const effectiveSourceId = sourceId || activeSources[0]?.id || "";
-  const selectedSource = sources.find((source) => source.id === effectiveSourceId);
+  const selectedSource = sources.find(
+    (source) => source.id === effectiveSourceId,
+  );
   const canSave = Boolean(scan && effectiveSourceId && date);
   const warnings = scan?.warnings ?? [];
   const memberTotal = useMemo(
     () =>
-      scan?.memberTotals.reduce((total, member) => total + member.totalDue, 0) ??
-      0,
+      scan?.memberTotals.reduce(
+        (total, member) => total + member.totalDue,
+        0,
+      ) ?? 0,
     [scan],
   );
   const memberNames = useMemo(
@@ -360,6 +366,55 @@ export default function ReceiptScanPage() {
     } finally {
       setIsExtracting(false);
     }
+  }
+
+  async function copyShareText() {
+    if (!scan) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(formatShareDetailsText(scan));
+      setStatus("Share text copied.");
+    } catch {
+      setStatus("Clipboard is unavailable.");
+    }
+  }
+
+  function updateScanTotals(
+    patch: Partial<
+      Pick<
+        ReceiptScanResult,
+        "fees" | "globalDiscount" | "serviceCharge" | "subtotal" | "tax"
+      >
+    >,
+  ) {
+    if (!scan) {
+      return;
+    }
+
+    const nextScan = {
+      ...scan,
+      ...patch,
+    };
+
+    setScan(recomputeScanWithItems(nextScan, nextScan.items));
+  }
+
+  function updateReceiptSummary(
+    receiptIndex: number,
+    patch: Partial<ReceiptScanResult["receipts"][number]>,
+  ) {
+    if (!scan) {
+      return;
+    }
+
+    setScan({
+      ...scan,
+      receipts: scan.receipts.map((receipt, index) =>
+        index === receiptIndex ? { ...receipt, ...patch } : receipt,
+      ),
+    });
   }
 
   function updateItem(itemId: string, patch: Partial<ReceiptItem>) {
@@ -606,6 +661,15 @@ export default function ReceiptScanPage() {
               OCR tool
             </Link>
           </Button>
+          <Button
+            disabled={!scan}
+            onClick={copyShareText}
+            type="button"
+            variant="outline"
+          >
+            <Copy aria-hidden="true" className="h-4 w-4" />
+            Copy share text
+          </Button>
         </div>
       </div>
 
@@ -769,7 +833,10 @@ export default function ReceiptScanPage() {
                 {scan.items.length > 0 ? (
                   <div className="space-y-4">
                     {scan.items.map((item) => (
-                      <div className="space-y-3 rounded-md border p-3" key={item.id}>
+                      <div
+                        className="space-y-3 rounded-md border p-3"
+                        key={item.id}
+                      >
                         <div className="grid gap-3 md:grid-cols-[1fr_120px_120px_120px_auto]">
                           <div className="space-y-2">
                             <Label htmlFor={`${item.id}-name`}>Item</Label>
@@ -802,14 +869,18 @@ export default function ReceiptScanPage() {
                               inputMode="decimal"
                               onChange={(event) =>
                                 updateItem(item.id, {
-                                  grossLineTotal: parseNumber(event.target.value),
+                                  grossLineTotal: parseNumber(
+                                    event.target.value,
+                                  ),
                                 })
                               }
                               value={String(item.grossLineTotal)}
                             />
                           </div>
                           <div className="space-y-2">
-                            <Label htmlFor={`${item.id}-discount`}>Discount</Label>
+                            <Label htmlFor={`${item.id}-discount`}>
+                              Discount
+                            </Label>
                             <Input
                               id={`${item.id}-discount`}
                               inputMode="decimal"
@@ -860,13 +931,17 @@ export default function ReceiptScanPage() {
                                 aria-label="Split mode"
                                 onChange={(event) =>
                                   updateAssignment(item.id, index, {
-                                    mode: event.target.value as ReceiptSplitMode,
+                                    mode: event.target
+                                      .value as ReceiptSplitMode,
                                   })
                                 }
                                 value={assignment.mode}
                               >
                                 {SPLIT_MODE_OPTIONS.map((option) => (
-                                  <option key={option.value} value={option.value}>
+                                  <option
+                                    key={option.value}
+                                    value={option.value}
+                                  >
                                     {option.label}
                                   </option>
                                 ))}
@@ -1063,6 +1138,81 @@ export default function ReceiptScanPage() {
                     </div>
                   </div>
 
+                  <div className="space-y-3 rounded-md border p-3">
+                    <p className="text-sm font-medium">Totals</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="scan-subtotal">Subtotal</Label>
+                        <Input
+                          id="scan-subtotal"
+                          inputMode="decimal"
+                          onChange={(event) =>
+                            updateScanTotals({
+                              subtotal: parseOptionalNumber(event.target.value),
+                            })
+                          }
+                          value={scan.subtotal?.toString() ?? ""}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="scan-tax">Tax</Label>
+                        <Input
+                          id="scan-tax"
+                          inputMode="decimal"
+                          onChange={(event) =>
+                            updateScanTotals({
+                              tax: parseOptionalNumber(event.target.value),
+                            })
+                          }
+                          value={scan.tax?.toString() ?? ""}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="scan-service">Service</Label>
+                        <Input
+                          id="scan-service"
+                          inputMode="decimal"
+                          onChange={(event) =>
+                            updateScanTotals({
+                              serviceCharge: parseOptionalNumber(
+                                event.target.value,
+                              ),
+                            })
+                          }
+                          value={scan.serviceCharge?.toString() ?? ""}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="scan-fees">Fees</Label>
+                        <Input
+                          id="scan-fees"
+                          inputMode="decimal"
+                          onChange={(event) =>
+                            updateScanTotals({
+                              fees: parseOptionalNumber(event.target.value),
+                            })
+                          }
+                          value={scan.fees?.toString() ?? ""}
+                        />
+                      </div>
+                      <div className="space-y-2 sm:col-span-2">
+                        <Label htmlFor="scan-discount">Global discount</Label>
+                        <Input
+                          id="scan-discount"
+                          inputMode="decimal"
+                          onChange={(event) =>
+                            updateScanTotals({
+                              globalDiscount: parseOptionalNumber(
+                                event.target.value,
+                              ),
+                            })
+                          }
+                          value={scan.globalDiscount?.toString() ?? ""}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="space-y-2">
                     {scan.memberTotals.map((member) => (
                       <div
@@ -1081,19 +1231,59 @@ export default function ReceiptScanPage() {
 
                   {scan.receipts.length > 0 ? (
                     <div className="space-y-2">
-                      {scan.receipts.map((receipt) => (
+                      <p className="text-sm font-medium">Receipt summaries</p>
+                      {scan.receipts.map((receipt, index) => (
                         <div
-                          className="rounded-md border p-3 text-sm"
-                          key={receipt.tag}
+                          className="grid gap-2 rounded-md border p-3 text-sm"
+                          key={`${receipt.tag}-${index}`}
                         >
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="font-medium">{receipt.tag}</span>
-                            <span>
-                              {formatMoney(receipt.grandTotal, scan.currency)}
-                            </span>
+                          <div className="grid gap-2 sm:grid-cols-[90px_1fr]">
+                            <div className="space-y-1">
+                              <Label htmlFor={`receipt-${index}-tag`}>
+                                Tag
+                              </Label>
+                              <Input
+                                id={`receipt-${index}-tag`}
+                                onChange={(event) =>
+                                  updateReceiptSummary(index, {
+                                    tag: event.target.value,
+                                  })
+                                }
+                                value={receipt.tag}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`receipt-${index}-merchant`}>
+                                Merchant
+                              </Label>
+                              <Input
+                                id={`receipt-${index}-merchant`}
+                                onChange={(event) =>
+                                  updateReceiptSummary(index, {
+                                    merchant: event.target.value,
+                                  })
+                                }
+                                value={receipt.merchant}
+                              />
+                            </div>
                           </div>
-                          <p className="text-muted-foreground">
-                            {receipt.merchant}
+                          <div className="space-y-1">
+                            <Label htmlFor={`receipt-${index}-total`}>
+                              Receipt total
+                            </Label>
+                            <Input
+                              id={`receipt-${index}-total`}
+                              inputMode="decimal"
+                              onChange={(event) =>
+                                updateReceiptSummary(index, {
+                                  grandTotal: parseNumber(event.target.value),
+                                })
+                              }
+                              value={receipt.grandTotal.toString()}
+                            />
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {formatMoney(receipt.grandTotal, scan.currency)}
                           </p>
                         </div>
                       ))}

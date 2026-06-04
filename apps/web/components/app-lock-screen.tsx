@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { Lock } from "lucide-react";
+import { Fingerprint, Lock } from "lucide-react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 export function AppLockScreen() {
-  const { appLockError, isLoading, settings, unlockApp } = useFinance();
+  const {
+    appLockError,
+    isLoading,
+    settings,
+    unlockApp,
+    unlockAppWithWebAuthn,
+  } = useFinance();
   const [passphrase, setPassphrase] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,6 +39,19 @@ export function AppLockScreen() {
       setLocalError(result.error ?? "Unlock failed.");
     } else {
       setPassphrase("");
+    }
+
+    setIsSubmitting(false);
+  }
+
+  async function onBiometricUnlock() {
+    setIsSubmitting(true);
+    setLocalError(null);
+
+    const result = await unlockAppWithWebAuthn();
+
+    if (!result.ok) {
+      setLocalError(result.error ?? "Biometric unlock failed.");
     }
 
     setIsSubmitting(false);
@@ -64,9 +83,7 @@ export function AppLockScreen() {
               />
             </div>
 
-            {error ? (
-              <p className="text-sm text-destructive">{error}</p>
-            ) : null}
+            {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
             <Button
               className="w-full"
@@ -78,6 +95,19 @@ export function AppLockScreen() {
               <Lock aria-hidden="true" className="h-4 w-4" />
               Unlock
             </Button>
+
+            {settings.appLock?.webAuthn ? (
+              <Button
+                className="w-full"
+                disabled={isSubmitting || isLoading}
+                onClick={onBiometricUnlock}
+                type="button"
+                variant="outline"
+              >
+                <Fingerprint aria-hidden="true" className="h-4 w-4" />
+                Use biometric unlock
+              </Button>
+            ) : null}
 
             <p className="text-xs text-muted-foreground">
               Forgotten passphrases cannot be recovered. Wiping browser site

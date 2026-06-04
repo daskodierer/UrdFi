@@ -19,6 +19,16 @@ import type {
   Transaction,
 } from "@/lib/finance/types";
 import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
+import {
+  decryptText,
+  encryptText,
+  type CiphertextPayload,
+} from "@/lib/security/app-lock";
+import {
+  decryptRecord,
+  encryptRecord,
+  isEncryptedRecord,
+} from "@/lib/security/record-cipher";
 
 const DB_NAME = "urdfi";
 const DB_VERSION = 7;
@@ -54,6 +64,111 @@ type FileHandleRecord = {
   key: typeof AUTO_BACKUP_DIRECTORY_KEY;
   value: FileSystemDirectoryHandle;
 };
+type StoredSettingsValue = FinanceSettings & {
+  receiptOcrApiKeyCipher?: CiphertextPayload;
+};
+
+// Stores whose records are encrypted at rest when an app-lock key is active.
+// `settings` is excluded (it carries the lock-bootstrap kdf/keyCheck and benign
+// UI prefs that must stay readable while locked — only its API key is
+// field-encrypted); `fileHandles` holds a non-serializable directory handle.
+const ENCRYPTED_STORES = new Set<StoreName>([
+  "sources",
+  "categories",
+  "transactions",
+  "categoryRules",
+  "people",
+  "coverExpenses",
+  "coverParticipants",
+  "coverSettlements",
+  "budgets",
+  "fxRates",
+  "recurringRules",
+  "recurringOccurrences",
+  "receiptScans",
+  "receiptImages",
+]);
+
+// The passphrase-derived AES-GCM key for the unlocked session. Sensitive
+// records must never be written while this is null.
+let activeKey: CryptoKey | null = null;
+
+export function setRecordEncryptionKey(key: CryptoKey | null) {
+  activeKey = key;
+}
+
+// At-rest settings transform. The record itself stays plaintext, but the Gemini
+// API key — the one secret in settings — is encrypted as a field when a key is
+// active, then blanked from the plaintext field.
+async function toStoredSettingsValue(
+  settings: FinanceSettings,
+): Promise<StoredSettingsValue> {
+  if (activeKey && settings.receiptOcrApiKey) {
+    return {
+      ...settings,
+      receiptOcrApiKey: "",
+      receiptOcrApiKeyCipher: await encryptText(
+        settings.receiptOcrApiKey,
+        activeKey,
+      ),
+    };
+  }
+
+  if (settings.receiptOcrApiKey) {
+    throw new Error("Cannot store the OCR API key while UrdFi is locked.");
+  }
+
+  return { ...settings, receiptOcrApiKeyCipher: undefined };
+}
+
+async function fromStoredSettingsValue(
+  value: StoredSettingsValue | undefined,
+): Promise<FinanceSettings> {
+  const { receiptOcrApiKeyCipher, ...rest } = {
+    ...DEFAULT_SETTINGS,
+    ...value,
+  };
+
+  if (receiptOcrApiKeyCipher && activeKey) {
+    return {
+      ...rest,
+      receiptOcrApiKey: await decryptText(receiptOcrApiKeyCipher, activeKey),
+    };
+  }
+
+  // Locked (no key) but the key is encrypted: surface it blank rather than
+  // leaking ciphertext into the in-memory string.
+  if (receiptOcrApiKeyCipher) {
+    return { ...rest, receiptOcrApiKey: "" };
+  }
+
+  return rest;
+}
+
+async function encryptRecordsForStore(
+  store: StoreName,
+  records: readonly unknown[],
+): Promise<readonly unknown[]> {
+  if (!ENCRYPTED_STORES.has(store)) {
+    return records;
+  }
+
+  if (!activeKey) {
+    if (records.length === 0) {
+      return records;
+    }
+
+    throw new Error("Cannot write encrypted records without an unlocked key.");
+  }
+
+  const key = activeKey;
+
+  return Promise.all(
+    records.map((record) =>
+      encryptRecord(record as Record<string, unknown>, "id", key),
+    ),
+  );
+}
 
 function isBrowser() {
   return typeof window !== "undefined" && "indexedDB" in window;
@@ -143,28 +258,58 @@ function openDatabase() {
   });
 }
 
-async function getAll<T>(storeName: StoreName) {
+async function getAll<T>(storeName: StoreName): Promise<T[]> {
   if (!isBrowser()) {
     return [];
   }
 
   const db = await openDatabase();
+  let raw: unknown[];
 
   try {
-    return await requestToPromise<T[]>(
+    raw = await requestToPromise<unknown[]>(
       db.transaction(storeName, "readonly").objectStore(storeName).getAll(),
     );
   } finally {
     db.close();
   }
+
+  if (!ENCRYPTED_STORES.has(storeName)) {
+    return raw as T[];
+  }
+
+  return Promise.all(
+    raw.map((record) => {
+      if (!isEncryptedRecord(record)) {
+        return record as T;
+      }
+
+      if (!activeKey) {
+        throw new Error("Cannot read encrypted data without an unlocked key.");
+      }
+
+      return decryptRecord<T>(record, activeKey);
+    }),
+  );
 }
 
 async function put<T>(storeName: StoreName, value: T) {
+  // Encrypt before opening the transaction; crypto.subtle is async and an IDB
+  // transaction auto-closes if we await mid-flight.
+  if (ENCRYPTED_STORES.has(storeName) && !activeKey) {
+    throw new Error("Cannot write encrypted records without an unlocked key.");
+  }
+
+  const record =
+    activeKey && ENCRYPTED_STORES.has(storeName)
+      ? await encryptRecord(value as Record<string, unknown>, "id", activeKey)
+      : value;
+
   const db = await openDatabase();
 
   try {
     await requestToPromise(
-      db.transaction(storeName, "readwrite").objectStore(storeName).put(value),
+      db.transaction(storeName, "readwrite").objectStore(storeName).put(record),
     );
   } finally {
     db.close();
@@ -191,17 +336,16 @@ async function readSettings() {
   const db = await openDatabase();
 
   try {
-    const record = await requestToPromise<SettingsRecord | undefined>(
+    const record = await requestToPromise<
+      { key: string; value: StoredSettingsValue } | undefined
+    >(
       db
         .transaction("settings", "readonly")
         .objectStore("settings")
         .get(SETTINGS_KEY),
     );
 
-    return {
-      ...DEFAULT_SETTINGS,
-      ...record?.value,
-    };
+    return fromStoredSettingsValue(record?.value);
   } finally {
     db.close();
   }
@@ -280,7 +424,7 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
 export async function saveSettings(settings: FinanceSettings) {
   await put<SettingsRecord>("settings", {
     key: SETTINGS_KEY,
-    value: settings,
+    value: await toStoredSettingsValue(settings),
   });
 }
 
@@ -368,7 +512,9 @@ export async function deleteRecurringRuleRecord(id: string) {
   await remove("recurringRules", id);
 }
 
-export async function saveRecurringOccurrence(record: RecurringOccurrenceRecord) {
+export async function saveRecurringOccurrence(
+  record: RecurringOccurrenceRecord,
+) {
   await put<RecurringOccurrenceRecord>("recurringOccurrences", record);
 }
 
@@ -381,7 +527,23 @@ export async function saveReceiptScan(scan: ReceiptScan) {
 }
 
 export async function saveReceiptImages(images: ReceiptImage[]) {
-  await Promise.all(images.map((image) => put<ReceiptImage>("receiptImages", image)));
+  await Promise.all(
+    images.map((image) => put<ReceiptImage>("receiptImages", image)),
+  );
+}
+
+// The receipt archive is not part of the lightweight snapshot loaded on every
+// refresh; it is read on demand for backup export and re-encryption.
+export async function loadReceiptArchive(): Promise<{
+  receiptImages: ReceiptImage[];
+  receiptScans: ReceiptScan[];
+}> {
+  const [receiptScans, receiptImages] = await Promise.all([
+    getAll<ReceiptScan>("receiptScans"),
+    getAll<ReceiptImage>("receiptImages"),
+  ]);
+
+  return { receiptImages, receiptScans };
 }
 
 export async function loadAutoBackupDirectory() {
@@ -470,13 +632,41 @@ export async function clearAllData() {
 }
 
 // Atomically replaces all persisted data with a snapshot (used by backup
-// import). Clears every store first — including the receipt-scan archive, which
-// is not part of the snapshot — then writes the snapshot in a single
-// transaction so a failure rolls back rather than leaving a half-written DB.
+// import and re-encryption). Every record is encrypted (when a key is active)
+// BEFORE the transaction opens, then the stores are cleared and rewritten in a
+// single transaction so a failure rolls back rather than leaving a half-written
+// DB. Includes the receipt archive so a JSON round-trip is lossless.
 export async function replaceAllData(snapshot: FinanceSnapshot) {
   if (!isBrowser()) {
     return;
   }
+
+  const settingsValue = await toStoredSettingsValue(snapshot.settings);
+  const storeRecords: Array<[StoreName, readonly unknown[]]> = [
+    ["sources", snapshot.sources],
+    ["categories", snapshot.categories],
+    ["transactions", snapshot.transactions],
+    ["categoryRules", snapshot.categoryRules],
+    ["people", snapshot.people],
+    ["coverExpenses", snapshot.coverExpenses],
+    ["coverParticipants", snapshot.coverParticipants],
+    ["coverSettlements", snapshot.coverSettlements],
+    ["budgets", snapshot.budgets],
+    ["fxRates", snapshot.fxRates],
+    ["recurringRules", snapshot.recurringRules],
+    ["recurringOccurrences", snapshot.recurringOccurrences],
+    ["receiptScans", snapshot.receiptScans ?? []],
+    ["receiptImages", snapshot.receiptImages ?? []],
+  ];
+  const writes = await Promise.all(
+    storeRecords.map(
+      async ([store, records]) =>
+        [store, await encryptRecordsForStore(store, records)] as [
+          StoreName,
+          readonly unknown[],
+        ],
+    ),
+  );
 
   const db = await openDatabase();
 
@@ -489,23 +679,8 @@ export async function replaceAllData(snapshot: FinanceSnapshot) {
 
     tx.objectStore("settings").put({
       key: SETTINGS_KEY,
-      value: snapshot.settings,
+      value: settingsValue,
     } satisfies SettingsRecord);
-
-    const writes: Array<[StoreName, Array<{ id: string }>]> = [
-      ["sources", snapshot.sources],
-      ["categories", snapshot.categories],
-      ["transactions", snapshot.transactions],
-      ["categoryRules", snapshot.categoryRules],
-      ["people", snapshot.people],
-      ["coverExpenses", snapshot.coverExpenses],
-      ["coverParticipants", snapshot.coverParticipants],
-      ["coverSettlements", snapshot.coverSettlements],
-      ["budgets", snapshot.budgets],
-      ["fxRates", snapshot.fxRates],
-      ["recurringRules", snapshot.recurringRules],
-      ["recurringOccurrences", snapshot.recurringOccurrences],
-    ];
 
     for (const [store, records] of writes) {
       const objectStore = tx.objectStore(store);

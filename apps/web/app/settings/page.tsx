@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Download,
+  Fingerprint,
   FolderOpen,
   KeyRound,
   Lock,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   useRef,
+  useEffect,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -70,6 +72,7 @@ import {
 import {
   APP_LOCK_MIN_PASSPHRASE_LENGTH,
   DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
+  isWebAuthnUnlockSupported,
 } from "@/lib/security/app-lock";
 import { cn } from "@/lib/utils";
 
@@ -153,24 +156,41 @@ function GeminiKeyControls({
 
 function AppLockControls() {
   const {
-    disableAppLock,
+    clearWebAuthnUnlock,
     lockApp,
     setupAppLock,
+    setupWebAuthnUnlock,
     settings,
     updateAppLockIdleTimeout,
   } = useFinance();
   const enabled = Boolean(settings.appLock?.enabled);
+  const biometricEnabled = Boolean(settings.appLock?.webAuthn);
   const savedIdleMinutes = String(
     settings.appLock?.idleTimeoutMinutes ??
       DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
   );
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
-  const [disablePassphrase, setDisablePassphrase] = useState("");
+  const [biometricPassphrase, setBiometricPassphrase] = useState("");
+  const [biometricSupported, setBiometricSupported] = useState(false);
   const [idleMinutesDraft, setIdleMinutesDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const idleMinutes = idleMinutesDraft ?? savedIdleMinutes;
+
+  useEffect(() => {
+    let active = true;
+
+    void isWebAuthnUnlockSupported().then((supported) => {
+      if (active) {
+        setBiometricSupported(supported);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function onEnable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -199,28 +219,36 @@ function AppLockControls() {
     setIsSubmitting(false);
   }
 
-  async function onDisable(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setStatus(null);
-    setIsSubmitting(true);
-
-    const result = await disableAppLock({ passphrase: disablePassphrase });
-
-    if (result.ok) {
-      setDisablePassphrase("");
-      setStatus("App lock disabled.");
-    } else {
-      setStatus(result.error ?? "App lock could not be disabled.");
-    }
-
-    setIsSubmitting(false);
-  }
-
   async function onSaveIdleTimeout() {
     setStatus(null);
     await updateAppLockIdleTimeout(Number(idleMinutes));
     setIdleMinutesDraft(null);
     setStatus("Idle timeout saved.");
+  }
+
+  async function onEnableBiometric(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setStatus(null);
+    setIsSubmitting(true);
+
+    const result = await setupWebAuthnUnlock({
+      passphrase: biometricPassphrase,
+    });
+
+    if (result.ok) {
+      setBiometricPassphrase("");
+      setStatus("Biometric unlock enabled.");
+    } else {
+      setStatus(result.error ?? "Biometric unlock could not be enabled.");
+    }
+
+    setIsSubmitting(false);
+  }
+
+  async function onClearBiometric() {
+    setStatus(null);
+    await clearWebAuthnUnlock();
+    setStatus("Biometric unlock cleared.");
   }
 
   return (
@@ -274,30 +302,75 @@ function AppLockControls() {
             </Button>
           </div>
 
-          <form className="space-y-3" onSubmit={onDisable}>
-            <div className="space-y-2">
-              <Label htmlFor="disable-lock-passphrase">
-                Current passphrase
-              </Label>
-              <Input
-                autoComplete="current-password"
-                id="disable-lock-passphrase"
-                onChange={(event) =>
-                  setDisablePassphrase(event.target.value)
-                }
-                type="password"
-                value={disablePassphrase}
-              />
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Fingerprint
+                  aria-hidden="true"
+                  className="h-4 w-4 text-primary"
+                />
+                <div>
+                  <p className="text-sm font-medium">Biometric unlock</p>
+                  <p className="text-xs text-muted-foreground">
+                    {biometricSupported
+                      ? "Uses this browser's passkey support"
+                      : "Unavailable in this browser"}
+                  </p>
+                </div>
+              </div>
+              <Badge>
+                {biometricEnabled
+                  ? "Enabled"
+                  : biometricSupported
+                    ? "Available"
+                    : "Unavailable"}
+              </Badge>
             </div>
-            <Button
-              disabled={isSubmitting || disablePassphrase.trim().length === 0}
-              type="submit"
-              variant="destructive"
-            >
-              <Trash2 aria-hidden="true" className="h-4 w-4" />
-              Disable lock
-            </Button>
-          </form>
+
+            {biometricSupported ? (
+              biometricEnabled ? (
+                <Button
+                  onClick={onClearBiometric}
+                  type="button"
+                  variant="outline"
+                >
+                  <Trash2 aria-hidden="true" className="h-4 w-4" />
+                  Clear biometric
+                </Button>
+              ) : (
+                <form
+                  className="grid gap-3 sm:grid-cols-[1fr_auto]"
+                  onSubmit={onEnableBiometric}
+                >
+                  <div className="space-y-2">
+                    <Label htmlFor="biometric-passphrase">
+                      Current passphrase
+                    </Label>
+                    <Input
+                      autoComplete="current-password"
+                      id="biometric-passphrase"
+                      onChange={(event) =>
+                        setBiometricPassphrase(event.target.value)
+                      }
+                      type="password"
+                      value={biometricPassphrase}
+                    />
+                  </div>
+                  <Button
+                    className="self-end"
+                    disabled={
+                      isSubmitting || biometricPassphrase.trim().length === 0
+                    }
+                    type="submit"
+                    variant="outline"
+                  >
+                    <Fingerprint aria-hidden="true" className="h-4 w-4" />
+                    Enable
+                  </Button>
+                </form>
+              )
+            ) : null}
+          </div>
         </div>
       ) : (
         <form className="space-y-4" onSubmit={onEnable}>
@@ -317,9 +390,7 @@ function AppLockControls() {
               <Input
                 autoComplete="new-password"
                 id="confirm-lock-passphrase"
-                onChange={(event) =>
-                  setConfirmPassphrase(event.target.value)
-                }
+                onChange={(event) => setConfirmPassphrase(event.target.value)}
                 type="password"
                 value={confirmPassphrase}
               />
@@ -354,8 +425,8 @@ function AppLockControls() {
       )}
 
       <p className="text-xs text-muted-foreground">
-        The passphrase is not recoverable. Wiping browser site data removes
-        both the local lock and local records.
+        The passphrase is not recoverable. Wiping browser site data removes both
+        the local lock and local records.
       </p>
 
       {status ? <Badge>{status}</Badge> : null}
@@ -410,7 +481,7 @@ function DataControls() {
   } | null>(null);
   const [wipeText, setWipeText] = useState("");
 
-  function exportPlainBackup() {
+  async function exportPlainBackup() {
     if (
       !window.confirm(
         "Plain JSON backups can be read by anyone with the file. Export anyway?",
@@ -419,7 +490,7 @@ function DataControls() {
       return;
     }
 
-    const backup = exportBackup();
+    const backup = await exportBackup();
     downloadTextFile({
       filename: `urdfi-backup-${backup.exportedAt.slice(0, 10)}.json`,
       text: serializeBackup(backup),
@@ -437,7 +508,7 @@ function DataControls() {
       return;
     }
 
-    const backup = exportBackup();
+    const backup = await exportBackup();
     const encrypted = await createEncryptedBackup({
       backup,
       passphrase: backupPassphrase,
@@ -487,7 +558,7 @@ function DataControls() {
       const timestamp = new Date().toISOString();
 
       await writeAutoBackupFile({
-        backup: exportBackup(),
+        backup: await exportBackup(),
         directory,
         requestPermission: true,
       });
@@ -512,7 +583,7 @@ function DataControls() {
   async function runFolderBackupNow() {
     const result = await runAutoBackup({ requestPermission: true });
 
-    setStatus(result.ok ? "Auto-backup written." : result.error ?? null);
+    setStatus(result.ok ? "Auto-backup written." : (result.error ?? null));
   }
 
   async function disableAutoBackup() {
@@ -684,9 +755,7 @@ function DataControls() {
           />
           <Input
             autoComplete="new-password"
-            onChange={(event) =>
-              setBackupPassphraseConfirm(event.target.value)
-            }
+            onChange={(event) => setBackupPassphraseConfirm(event.target.value)}
             placeholder="Confirm passphrase"
             type="password"
             value={backupPassphraseConfirm}
@@ -973,7 +1042,9 @@ export default function SettingsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Receipt OCR</CardTitle>
-            <CardDescription>Provider defaults for receipt scan.</CardDescription>
+            <CardDescription>
+              Provider defaults for receipt scan.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
             <div className="space-y-2">
@@ -1021,7 +1092,9 @@ export default function SettingsPage() {
         <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle>Data</CardTitle>
-            <CardDescription>Backup, import, and wipe controls.</CardDescription>
+            <CardDescription>
+              Backup, import, and wipe controls.
+            </CardDescription>
           </CardHeader>
           <DataControls />
         </Card>

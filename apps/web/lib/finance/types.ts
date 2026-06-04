@@ -1,9 +1,6 @@
-export type SourceType =
-  | "cash"
-  | "bank"
-  | "credit-card"
-  | "e-wallet"
-  | "other";
+import type { ReceiptImage, ReceiptScan } from "@/lib/receipts/schema";
+
+export type SourceType = "cash" | "bank" | "credit-card" | "e-wallet" | "other";
 
 export type TransactionType =
   | "expense"
@@ -18,6 +15,17 @@ export type ThemeMode = "light" | "dark" | "system";
 
 export type AppLockKdfName = "PBKDF2";
 export type AppLockKdfHash = "SHA-256";
+
+export interface WebAuthnUnlockSettings {
+  credentialId: string;
+  createdAt: string;
+  encryptedPassphrase: {
+    ciphertext: string;
+    iv: string;
+  };
+  prfSalt: string;
+  updatedAt: string;
+}
 
 export interface AppLockSettings {
   createdAt: string;
@@ -34,6 +42,7 @@ export interface AppLockSettings {
     iv: string;
   };
   updatedAt: string;
+  webAuthn?: WebAuthnUnlockSettings | null;
 }
 
 export interface AutoBackupSettings {
@@ -278,17 +287,15 @@ export interface FinanceSnapshot {
   fxRates: FxRate[];
   recurringRules: RecurringRule[];
   recurringOccurrences: RecurringOccurrenceRecord[];
+  // Optional so the lightweight in-memory snapshot (which omits the receipt
+  // archive) stays valid; backups and re-encryption populate them.
+  receiptScans?: ReceiptScan[];
+  receiptImages?: ReceiptImage[];
 }
 
-export type SourceInput = Omit<
-  Source,
-  "id" | "createdAt" | "updatedAt"
->;
+export type SourceInput = Omit<Source, "id" | "createdAt" | "updatedAt">;
 
-export type CategoryInput = Omit<
-  Category,
-  "id" | "createdAt" | "updatedAt"
->;
+export type CategoryInput = Omit<Category, "id" | "createdAt" | "updatedAt">;
 
 export type TransactionInput = Omit<
   Transaction,

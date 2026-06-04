@@ -1,6 +1,6 @@
 "use client";
 
-import { Landmark, Sparkles } from "lucide-react";
+import { KeyRound, Landmark, Sparkles } from "lucide-react";
 import { FormEvent, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,10 @@ import {
 } from "@/lib/finance/defaults";
 import type { SourceIcon, SourceInput, SourceType } from "@/lib/finance/types";
 import { useFinance } from "@/components/finance-provider";
+import {
+  APP_LOCK_MIN_PASSPHRASE_LENGTH,
+  DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
+} from "@/lib/security/app-lock";
 
 const DEFAULT_SOURCE_COLOR = "#0f766e";
 
@@ -24,11 +28,21 @@ export function FirstRunWizard() {
   const [sourceType, setSourceType] = useState<SourceType>("bank");
   const [sourceIcon, setSourceIcon] = useState<SourceIcon>("landmark");
   const [openingBalance, setOpeningBalance] = useState("0");
+  const [passphrase, setPassphrase] = useState("");
+  const [confirmPassphrase, setConfirmPassphrase] = useState("");
+  const [idleMinutes, setIdleMinutes] = useState(
+    String(DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES),
+  );
+  const [status, setStatus] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const canSubmit = useMemo(
-    () => sourceName.trim().length > 0 && currency.trim().length === 3,
-    [currency, sourceName],
+    () =>
+      sourceName.trim().length > 0 &&
+      currency.trim().length === 3 &&
+      passphrase.trim().length >= APP_LOCK_MIN_PASSPHRASE_LENGTH &&
+      confirmPassphrase.trim().length > 0,
+    [confirmPassphrase, currency, passphrase, sourceName],
   );
 
   if (isLoading || !isFirstRun) {
@@ -39,6 +53,11 @@ export function FirstRunWizard() {
     event.preventDefault();
 
     if (!canSubmit) {
+      return;
+    }
+
+    if (passphrase !== confirmPassphrase) {
+      setStatus("Passphrases do not match.");
       return;
     }
 
@@ -55,10 +74,18 @@ export function FirstRunWizard() {
     };
 
     setIsSaving(true);
-    await setupFirstRun({
+    setStatus(null);
+    const result = await setupFirstRun({
+      idleTimeoutMinutes: Number(idleMinutes),
+      passphrase,
       primaryCurrency: currency,
       source,
     });
+
+    if (!result.ok) {
+      setStatus(result.error ?? "Setup failed.");
+    }
+
     setIsSaving(false);
   }
 
@@ -75,7 +102,8 @@ export function FirstRunWizard() {
           <div className="space-y-2">
             <h1 className="text-2xl font-semibold">Set up UrdFi</h1>
             <p className="text-sm leading-6 text-muted-foreground">
-              Choose a primary currency and create the first source.
+              Choose a primary currency, create the first source, and secure
+              local records.
             </p>
           </div>
         </div>
@@ -152,6 +180,51 @@ export function FirstRunWizard() {
           </div>
         </div>
 
+        <div className="mt-6 space-y-4 rounded-md border p-4">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <KeyRound aria-hidden="true" className="h-4 w-4 text-primary" />
+            Passphrase lock
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="first-run-passphrase">Passphrase</Label>
+              <Input
+                autoComplete="new-password"
+                id="first-run-passphrase"
+                onChange={(event) => setPassphrase(event.target.value)}
+                type="password"
+                value={passphrase}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="first-run-confirm">Confirm</Label>
+              <Input
+                autoComplete="new-password"
+                id="first-run-confirm"
+                onChange={(event) => setConfirmPassphrase(event.target.value)}
+                type="password"
+                value={confirmPassphrase}
+              />
+            </div>
+
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="first-run-idle-timeout">Idle timeout</Label>
+              <Input
+                id="first-run-idle-timeout"
+                min={1}
+                onChange={(event) => setIdleMinutes(event.target.value)}
+                type="number"
+                value={idleMinutes}
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Forgotten passphrases cannot be recovered except from a backup you
+            can decrypt.
+          </p>
+        </div>
+
         <div className="mt-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Landmark aria-hidden="true" className="h-4 w-4" />
@@ -161,8 +234,10 @@ export function FirstRunWizard() {
             Continue
           </Button>
         </div>
+        {status ? (
+          <p className="mt-3 text-sm text-destructive">{status}</p>
+        ) : null}
       </form>
     </div>
   );
 }
-

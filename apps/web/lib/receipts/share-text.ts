@@ -79,7 +79,10 @@ export function parseShareDetailsText(text: string): ReceiptScanResult {
     const beforeLabel = line.split(/total\s+due/i)[0] ?? "";
     const afterLabel = line.split(/total\s+due/i)[1] ?? "";
     const personName =
-      beforeLabel.trim().replace(/[-:|•]+$/g, "").trim() ||
+      beforeLabel
+        .trim()
+        .replace(/[-:|•]+$/g, "")
+        .trim() ||
       afterLabel
         .replace(/[:\-|•]/g, " ")
         .replace(/[A-Z]{2,3}\b/gi, "")
@@ -118,21 +121,42 @@ export function parseShareDetailsText(text: string): ReceiptScanResult {
 }
 
 export function formatShareDetailsText(scan: ReceiptScanResult) {
-  const lines = [
+  // Each section is built without sentinel empties, then sections are joined
+  // with a blank line. Optional header lines are conditionally spread in rather
+  // than emitted as "" and filtered out, so real separators survive.
+  const header = [
     scan.merchant ?? "Receipt",
-    scan.date ? `Date: ${scan.date}` : "",
+    ...(scan.date ? [`Date: ${scan.date}`] : []),
     `Currency: ${scan.currency}`,
-    scan.subtotal === undefined ? "" : `Subtotal: ${scan.subtotal}`,
-    scan.globalDiscount === undefined
-      ? ""
-      : `Discount: -${scan.globalDiscount}`,
+    ...(scan.subtotal === undefined ? [] : [`Subtotal: ${scan.subtotal}`]),
+    ...(scan.globalDiscount === undefined
+      ? []
+      : [`Discount: -${scan.globalDiscount}`]),
     `Total Paid: ${scan.totalPaid}`,
-    "",
+  ];
+  const memberTotals = [
     "Member totals",
     ...scan.memberTotals.map(
       (member) => `${member.personName} - Total due: ${member.totalDue}`,
     ),
   ];
+  const details =
+    scan.items.length > 0
+      ? [
+          "Details",
+          ...scan.items.flatMap((item) => [
+            `${item.name}: ${item.grossLineTotal - item.lineDiscount}`,
+            ...item.assignments.map(
+              (assignment) =>
+                `  ${assignment.personName}: ${assignment.finalShare} (${assignment.mode})`,
+            ),
+          ]),
+        ]
+      : [];
+  const sections =
+    details.length > 0
+      ? [header, memberTotals, details]
+      : [header, memberTotals];
 
-  return lines.filter((line) => line !== "").join("\n");
+  return sections.map((section) => section.join("\n")).join("\n\n");
 }
