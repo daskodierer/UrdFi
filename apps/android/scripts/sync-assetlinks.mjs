@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -34,20 +35,37 @@ function keytoolCandidates() {
   ].filter(Boolean);
 }
 
-function runKeytool(candidate) {
+function runKeytool(candidate, password) {
   return spawnSync(
     candidate,
-    ["-list", "-v", "-keystore", keystorePath, "-alias", alias],
+    ["-list", "-v", "-keystore", keystorePath, "-alias", alias, "-storepass", password],
     {
       encoding: "utf8",
       env: process.env,
-      stdio: ["inherit", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     },
   );
 }
 
 if (!existsSync(keystorePath)) {
   fail(`Missing release keystore: ${keystorePath}`);
+}
+
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+
+function askPassword() {
+  return new Promise((resolve) => {
+    rl.question("Keystore password: ", (answer) => {
+      rl.close();
+      resolve(answer);
+    });
+  });
+}
+
+const keystorePassword = await askPassword();
+
+if (!keystorePassword) {
+  fail("Keystore password is required.");
 }
 
 let keytoolResult = null;
@@ -57,7 +75,7 @@ for (const candidate of keytoolCandidates()) {
     continue;
   }
 
-  const result = runKeytool(candidate);
+  const result = runKeytool(candidate, keystorePassword);
 
   if (result.status === 0) {
     keytoolResult = result;

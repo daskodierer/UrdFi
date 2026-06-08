@@ -12,6 +12,18 @@ test-results
 *.tsbuildinfo
 *.log
 
+# Root-level Bubblewrap/Android output
+/app/
+/build.gradle
+/gradle.properties
+/gradle/
+/gradlew
+/gradlew.bat
+/manifest-checksum.txt
+/settings.gradle
+/store_icon.png
+/bubblewrap-cli-*.tgz
+
 # local env
 .env
 .env.*

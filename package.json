@@ -1,15 +1,12 @@
 {
   "name": "urdfi",
-  "private": true,
-  "packageManager": "bun@1.3.14",
-  "workspaces": [
-    "apps/*"
-  ],
   "engines": {
     "bun": ">=1.3.0",
     "node": ">=20.9.0",
     "typescript": ">=5.1.0"
   },
+  "packageManager": "bun@1.3.14",
+  "private": true,
   "scripts": {
     "dev": "bun run --filter @urdfi/web dev",
     "build": "bun run --filter @urdfi/web build",
@@ -20,8 +17,14 @@
     "format": "bun run --filter @urdfi/web format",
     "twa:preflight": "bun apps/android/scripts/preflight.mjs",
     "twa:sync-assetlinks": "bun apps/android/scripts/sync-assetlinks.mjs",
-    "twa:init": "bunx @bubblewrap/cli init --manifest https://urdfi.pages.dev/manifest.webmanifest",
-    "twa:build": "bunx @bubblewrap/cli build",
-    "twa:validate": "bunx @bubblewrap/cli validate"
+    "twa:init": "bun apps/android/scripts/twa.mjs init --manifest https://urdfi.pages.dev/manifest.webmanifest",
+    "twa:build": "bun apps/android/scripts/twa.mjs build",
+    "twa:validate": "bun apps/android/scripts/twa.mjs validate --url https://urdfi.pages.dev/manifest.webmanifest"
+  },
+  "workspaces": [
+    "apps/*"
+  ],
+  "devDependencies": {
+    "@bubblewrap/cli": "^1.24.1"
   }
 }

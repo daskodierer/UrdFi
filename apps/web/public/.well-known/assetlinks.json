@@ -1,11 +1,13 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "app.urdfi.twa",
       "sha256_cert_fingerprints": [
-        "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"
+        "C9:FB:7C:EE:6B:B4:63:9A:64:5F:AA:57:A5:36:1F:06:25:C5:A6:89:C2:F3:5D:9A:DF:3A:18:BA:21:33:F7:63"
       ]
     }
   }
