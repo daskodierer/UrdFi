@@ -8,7 +8,7 @@ Example keystore generation:
 keytool -genkeypair -v -keystore urdfi-release.keystore -alias urdfi -keyalg RSA -keysize 2048 -validity 10000
 ```
 
-After generating the keystore, export its SHA-256 certificate fingerprint and
+After generating the keystore, export the SHA-256 certificate fingerprint and
 replace the placeholder in:
 
 `apps/web/public/.well-known/assetlinks.json`
