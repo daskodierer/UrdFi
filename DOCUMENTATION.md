@@ -1,11 +1,12 @@
 # UrdFi Documentation
 
-This is the project guide for running, understanding, and deploying UrdFi. For
-pull request rules, see [CONTRIBUTING.md](CONTRIBUTING.md).
+This guide covers UrdFi's product model, local data rules, development setup,
+and deployment. For pull request rules, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Product Model
 
-UrdFi keeps the data model small enough to reason about:
+UrdFi keeps the data model small enough to inspect without guesswork:
 
 - Sources: places money lives, such as cash, bank accounts, credit cards, and
   e-wallets.
@@ -20,8 +21,8 @@ UrdFi keeps the data model small enough to reason about:
 - Settings: local preferences, app lock settings, OCR settings, and backup
   choices.
 
-The app favors visible records over hidden sync. Users should know what is
-stored, where it lives, how to move it, and how to delete it.
+The app uses visible local records instead of hidden sync. Users should know
+what is stored, where it lives, how to move it, and how to delete it.
 
 ## Privacy And Data
 
@@ -43,8 +44,8 @@ Privacy notes:
 
 ## Receipt OCR
 
-The native receipt scan flow accepts receipt images, asks an OCR model for
-structured receipt data, and lets the user review the result before saving a
+The receipt scan flow accepts receipt images, asks an OCR model for structured
+receipt data, and lets the user review the result before saving a
 transaction.
 
 Receipt scan can:
@@ -75,7 +76,7 @@ Settlements create incoming transactions, so source balances stay honest.
 
 ## Backups And Import
 
-UrdFi can move data in a few ways:
+UrdFi can move data through:
 
 - Full JSON export and import.
 - Encrypted JSON export and import.
@@ -85,9 +86,9 @@ UrdFi can move data in a few ways:
   available.
 - Wipe-all from Settings.
 
-Imports replace local data on the current device. App lock credentials and
-device-local OCR and backup settings are preserved where the import path
-supports it.
+Imports replace local data on the current device. App lock credentials,
+device-local OCR settings, and backup settings are kept where the import path
+supports them.
 
 ## Development Setup
 
@@ -109,7 +110,7 @@ Run the web app:
 bun run dev
 ```
 
-The root package delegates web commands to `apps/web`.
+The root package forwards web commands to `apps/web`.
 
 ## Commands
 
@@ -133,7 +134,7 @@ bun run twa:validate
 bun run twa:build
 ```
 
-Android packaging is still work in progress. See
+Android packaging is not release-ready yet. See
 [apps/android/README.md](apps/android/README.md) before using these commands.
 
 ## Project Structure
@@ -154,7 +155,6 @@ Notable root files:
 - `package.json`: workspace scripts and tool versions.
 - `bun.lock`: dependency lockfile.
 - `wrangler.toml`: Cloudflare Pages configuration.
-- `UrdFi_PLAN.md`: original product plan and implementation notes.
 
 ## Deployment
 
@@ -163,13 +163,13 @@ The production web target is Cloudflare Pages.
 - Build command: `bun run build`
 - Output directory: `apps/web/out`
 
-The app is static-first. Avoid API routes, server actions, and server runtime
-assumptions unless the deployment target changes.
+The app ships as static files. Avoid API routes, server actions, and server
+runtime assumptions unless the deployment target changes.
 
 ## Android Target
 
 The Android path uses a Trusted Web Activity generated with Bubblewrap. It is
-still WIP.
+still in progress.
 
 Before a release build:
 
@@ -187,6 +187,6 @@ Before a release build:
 - Do not add telemetry.
 - Do not add hidden backend dependencies.
 - Keep finance records understandable and recoverable.
-- Keep the UI calm, compact, and practical.
+- Keep the UI compact and practical.
 - Test finance math, parsing, encryption, backup behavior, and important user
   flows.

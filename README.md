@@ -1,20 +1,21 @@
 # UrdFi
 
-UrdFi is a privacy-first budgeting app named after Urdarbrunnr, the well at
-the roots of Yggdrasil where many streams meet. The app follows that same
-idea for personal finance: banks, cards, e-wallets, cash, receipts, debts, and
-budgets flow into one clear local view without requiring an account, backend,
-or cloud sync.
+[Live app](https://urdfi.pages.dev/) | [Documentation](DOCUMENTATION.md) |
+[Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
 
-It is an installable, offline-first web app for people who want ownership over
-their financial records. Data stays on the device by default. You can lock it
-with a passphrase, export it, back it up, or wipe it.
+UrdFi is a privacy-first budgeting app named after Urdarbrunnr, the well at
+the roots of Yggdrasil where many streams meet. It applies that idea to
+personal finance: banks, cards, e-wallets, cash, receipts, debts, and budgets
+all live in one local view, with no account, backend, or cloud sync required.
+
+It is an installable, offline-first web app for people who want to keep control
+of their financial records. Data stays on the device by default. You can lock
+it with a passphrase, export it, back it up, or wipe it.
 
 ## Status
 
-UrdFi is early and usable. The web/PWA target is the main supported target
-today. Android packaging through Trusted Web Activity is WIP and expected to
-become an official supported target within the month.
+UrdFi is early but usable. The web/PWA target is supported now. Android
+packaging through Trusted Web Activity is still in progress.
 
 ## Features
 
@@ -29,7 +30,7 @@ become an official supported target within the month.
 - Receipt scan flow with local review, optional Gemini OCR, and Cover creation.
 - JSON backup/import, encrypted backup export, CSV import/export, and folder
   auto-backup where supported by the browser.
-- Static export for Cloudflare Pages.
+- Static Cloudflare Pages deployment.
 
 ## Tech Stack
 
@@ -51,7 +52,7 @@ bun run dev
 
 The web app lives in `apps/web`.
 
-## Useful Commands
+## Commands
 
 ```bash
 bun run dev
@@ -67,6 +68,7 @@ bun run format
 
 - [Project documentation](DOCUMENTATION.md)
 - [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
 - [Android TWA notes](apps/android/README.md)
 
 ## Deployment
@@ -76,14 +78,11 @@ Cloudflare Pages settings:
 - Build command: `bun run build`
 - Build output directory: `apps/web/out`
 
-The app is configured for static export and avoids API routes or server runtime
+The app builds as static files and does not use API routes or server runtime
 features.
 
 ## License
 
-UrdFi is public-source under the PolyForm Noncommercial License 1.0.0. Personal,
-educational, research, and other noncommercial uses are allowed under that
-license. Commercial use, including building paid products or services from this
-codebase, is not allowed without separate permission.
+UrdFi is open source under the Apache License 2.0.
 
 See [LICENSE](LICENSE) for the full terms.

@@ -1,13 +1,13 @@
 # Contributing To UrdFi
 
-Contributions are welcome. UrdFi is early, so the best changes are focused,
-discussed, and easy to review.
+Contributions are welcome. UrdFi is early, so small, discussed changes are the
+easiest to review.
 
 ## Before Opening A Pull Request
 
 Every pull request needs an open issue first. You may open it yourself. The
 issue gives everyone a place to agree on the problem, expected behavior, and
-rough approach before code arrives.
+rough approach before code changes arrive.
 
 Use the GitHub issue tracker at
 [daskodierer/UrdFi](https://github.com/daskodierer/UrdFi/issues).
@@ -21,8 +21,7 @@ Good issue topics include:
 - Accessibility or privacy improvements.
 - Refactors that remove complexity.
 
-For larger features, wait for agreement in the issue before starting the
-implementation.
+For larger changes, wait for agreement in the issue before starting the work.
 
 ## Development Setup
 
@@ -49,7 +48,7 @@ For user-facing workflow changes, also run:
 bun run test:e2e
 ```
 
-Docs-only changes do not need the full test suite unless they change examples,
+Docs-only changes do not need the full test suite unless they touch examples,
 scripts, or commands.
 
 ## Commit Style
@@ -60,11 +59,11 @@ Use concise imperative commit messages, like the existing history:
 - `Fix Cover settlement totals`
 - `Update Android TWA tooling`
 
-Keep commits focused. If a change mixes unrelated concerns, split it.
+Keep commits focused. Split unrelated changes into separate commits.
 
 ## Code Guidelines
 
-- Prefer TypeScript types that make invalid finance states hard to represent.
+- Prefer TypeScript types that rule out invalid finance states.
 - Keep financial math in library modules with unit tests.
 - Keep React components focused on interaction and presentation.
 - Preserve the local-first model: no accounts, telemetry, or hidden backend.
@@ -76,11 +75,11 @@ Keep commits focused. If a change mixes unrelated concerns, split it.
 
 ## Privacy And Security Expectations
 
-Privacy is a project constraint. Contributions should not add analytics,
+Privacy is a hard project rule. Contributions should not add analytics,
 tracking, cloud sync, remote persistence, or bundled secret keys without
 maintainer agreement.
 
-Security-sensitive changes should include tests or a clear manual verification
+Security-sensitive changes should include tests or a short manual verification
 note. This includes changes to:
 
 - App lock behavior.
@@ -92,7 +91,7 @@ note. This includes changes to:
 
 ## Android Contributions
 
-The Android TWA target is work in progress. Keep generated Android artifacts,
+The Android TWA target is still in progress. Keep generated Android artifacts,
 keystores, APKs, AABs, and local Bubblewrap outputs out of Git unless an issue
 explicitly says otherwise.
 
@@ -102,7 +101,7 @@ the TWA scripts in `package.json`.
 ## Licensing
 
 By contributing, you agree that your contribution may be distributed under the
-same license as the project: PolyForm Noncommercial License 1.0.0.
+same license as the project: Apache License 2.0.
 
 You must have the right to submit the work. Do not copy code, assets, generated
 output, or documentation from another project unless its license is compatible
