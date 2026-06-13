@@ -111,6 +111,7 @@ export interface Transaction {
   tags: string[];
   photos: TransactionPhoto[];
   learnedRuleId?: string;
+  receiptScanId?: string;
   createdAt: string;
   updatedAt: string;
 }

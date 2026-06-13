@@ -33,17 +33,12 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/currency";
-import { saveReceiptImages, saveReceiptScan } from "@/lib/finance/indexed-db";
 import type { TransactionPhoto } from "@/lib/finance/types";
 import { createId, nowIso } from "@/lib/id";
 import {
   RECEIPT_PARSER_VERSION,
   normalizeModelReceiptOutput,
 } from "@/lib/receipts/parser";
-import {
-  createCoverFromReceipt,
-  createTransactionFromReceipt,
-} from "@/lib/receipts/create-transaction";
 import {
   DEFAULT_GEMINI_API_KEY,
   DEFAULT_RECEIPT_OCR_MODEL,
@@ -189,8 +184,7 @@ function addNameToDraft(current: string, name: string) {
 
 export default function ReceiptScanPage() {
   const {
-    addCoverExpense,
-    addTransaction,
+    addReceiptExpense,
     categories,
     isLoading,
     people,
@@ -227,7 +221,7 @@ export default function ReceiptScanPage() {
   const selectedSource = sources.find(
     (source) => source.id === effectiveSourceId,
   );
-  const canSave = Boolean(scan && effectiveSourceId && date);
+  const canSave = Boolean(scan && effectiveSourceId && categoryId && date);
   const warnings = scan?.warnings ?? [];
   const memberTotal = useMemo(
     () =>
@@ -561,45 +555,20 @@ export default function ReceiptScanPage() {
       return;
     }
 
-    const timestamp = nowIso();
-    const scanId = createId("scan");
-    const receiptImages: ReceiptImage[] = images.map((image) => ({
-      ...image,
-      scanId,
-    }));
+    const { cover } = await addReceiptExpense({
+      categoryId,
+      createCover,
+      date,
+      images,
+      meName: meName || undefined,
+      parserVersion: RECEIPT_PARSER_VERSION,
+      photos: imagesToTransactionPhotos(images),
+      rawModelResponse,
+      scan,
+      sourceId: effectiveSourceId,
+    });
 
-    await Promise.all([
-      saveReceiptScan({
-        createdAt: timestamp,
-        id: scanId,
-        parserVersion: RECEIPT_PARSER_VERSION,
-        rawModelResponse,
-        result: scan,
-        updatedAt: timestamp,
-      }),
-      saveReceiptImages(receiptImages),
-    ]);
-    const transaction = await addTransaction(
-      createTransactionFromReceipt({
-        categoryId: categoryId || undefined,
-        date,
-        photos: imagesToTransactionPhotos(images),
-        scan,
-        sourceId: effectiveSourceId,
-      }),
-      { learnCategory: false },
-    );
-
-    if (createCover && scan.memberTotals.length > 0) {
-      await addCoverExpense(
-        createCoverFromReceipt({
-          date,
-          meName: meName || undefined,
-          people,
-          scan,
-          transactionId: transaction.id,
-        }),
-      );
+    if (cover) {
       setStatus("Expense and Cover created.");
     } else {
       setStatus("Transaction created.");
@@ -1061,7 +1030,7 @@ export default function ReceiptScanPage() {
                     onChange={(event) => setCategoryId(event.target.value)}
                     value={categoryId}
                   >
-                    <option value="">No category</option>
+                    <option value="">Select category</option>
                     {activeCategories.map((category) => (
                       <option key={category.id} value={category.id}>
                         {category.name}

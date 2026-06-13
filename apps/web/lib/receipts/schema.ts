@@ -70,6 +70,7 @@ export interface ReceiptScan {
   parserVersion: number;
   result: ReceiptScanResult;
   rawModelResponse?: unknown;
+  transactionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -87,4 +88,3 @@ export interface ReceiptSplitInput {
   receipts?: ReceiptSummary[];
   items: ReceiptItem[];
 }
-

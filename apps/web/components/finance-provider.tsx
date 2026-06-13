@@ -40,12 +40,13 @@ import {
   saveCategories,
   saveCategory,
   saveCategoryRule,
-  saveCoverExpense,
-  saveCoverParticipant,
-  saveCoverSettlement,
+  saveCoverExpenseWithParticipants,
+  saveCoverSettlementWithTransaction,
   saveFxRate,
   savePerson,
+  saveReceiptExpense,
   saveRecurringOccurrence,
+  saveRecurringOccurrenceWithTransaction,
   saveRecurringRule,
   saveSettings,
   saveSource,
@@ -76,9 +77,15 @@ import type {
   Transaction,
   TransactionInput,
   TransactionPatch,
+  TransactionPhoto,
 } from "@/lib/finance/types";
 import { fetchFxRate, getFxRateId } from "@/lib/fx/rates";
 import { createId, nowIso } from "@/lib/id";
+import {
+  createCoverFromReceipt,
+  createTransactionFromReceipt,
+} from "@/lib/receipts/create-transaction";
+import type { ReceiptImage, ReceiptScanResult } from "@/lib/receipts/schema";
 import {
   APP_LOCK_MIN_PASSPHRASE_LENGTH,
   createWebAuthnUnlockSettings,
@@ -97,6 +104,21 @@ type FirstRunInput = {
   source: SourceInput;
 };
 
+type ReceiptImageInput = Omit<ReceiptImage, "scanId">;
+
+type ReceiptExpenseInput = {
+  categoryId?: string;
+  createCover?: boolean;
+  date: string;
+  images: ReceiptImageInput[];
+  meName?: string;
+  parserVersion: number;
+  photos?: TransactionPhoto[];
+  rawModelResponse?: unknown;
+  scan: ReceiptScanResult;
+  sourceId: string;
+};
+
 type FinanceContextValue = {
   addBudget: (input: BudgetInput) => Promise<void>;
   addCategory: (input: CategoryInput) => Promise<void>;
@@ -108,6 +130,10 @@ type FinanceContextValue = {
     input: TransactionInput,
     options?: { learnCategory?: boolean },
   ) => Promise<Transaction>;
+  addReceiptExpense: (input: ReceiptExpenseInput) => Promise<{
+    cover?: CoverExpense;
+    transaction: Transaction;
+  }>;
   appLockError: string | null;
   autoBackupStatus: string | null;
   budgets: Budget[];
@@ -1239,16 +1265,122 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         type: rule.transactionType,
         updatedAt: timestamp,
       };
+      const occurrence: RecurringOccurrenceRecord = existingOccurrence
+        ? {
+            ...existingOccurrence,
+            status: "paid",
+            transactionId: transaction.id,
+            updatedAt: timestamp,
+          }
+        : {
+            createdAt: timestamp,
+            id: createId("occ"),
+            occurrenceDate: input.occurrenceDate,
+            ruleId: input.ruleId,
+            status: "paid",
+            transactionId: transaction.id,
+            updatedAt: timestamp,
+          };
 
-      setTransactions((current) => [...current, transaction]);
-      await saveTransaction(transaction);
-      await saveOccurrenceStatus({
-        ...input,
-        status: "paid",
-        transactionId: transaction.id,
+      await saveRecurringOccurrenceWithTransaction({
+        occurrence,
+        transaction,
       });
+      setTransactions((current) => [...current, transaction]);
+      setRecurringOccurrences((current) =>
+        existingOccurrence
+          ? current.map((item) =>
+              item.id === occurrence.id ? occurrence : item,
+            )
+          : [...current, occurrence],
+      );
     },
-    [recurringOccurrences, recurringRules, saveOccurrenceStatus],
+    [recurringOccurrences, recurringRules],
+  );
+
+  const addReceiptExpense = useCallback(
+    async (input: ReceiptExpenseInput) => {
+      const timestamp = nowIso();
+      const scanId = createId("scan");
+      const transactionId = createId("txn");
+      const receiptImages: ReceiptImage[] = input.images.map((image) => ({
+        ...image,
+        scanId,
+      }));
+      const transaction: Transaction = {
+        ...createTransactionFromReceipt({
+          categoryId: input.categoryId,
+          date: input.date,
+          photos: input.photos,
+          receiptScanId: scanId,
+          scan: input.scan,
+          sourceId: input.sourceId,
+        }),
+        createdAt: timestamp,
+        id: transactionId,
+        learnedRuleId: undefined,
+        updatedAt: timestamp,
+      };
+      const receiptScan = {
+        createdAt: timestamp,
+        id: scanId,
+        parserVersion: input.parserVersion,
+        rawModelResponse: input.rawModelResponse,
+        result: input.scan,
+        transactionId,
+        updatedAt: timestamp,
+      };
+      const coverInput =
+        input.createCover && input.scan.memberTotals.length > 0
+          ? createCoverFromReceipt({
+              date: input.date,
+              meName: input.meName || undefined,
+              people,
+              scan: input.scan,
+              transactionId,
+            })
+          : undefined;
+      const cover: CoverExpense | undefined = coverInput
+        ? {
+            createdAt: timestamp,
+            currency: coverInput.currency,
+            date: coverInput.date,
+            id: createId("cover"),
+            reminderDays: coverInput.reminderDays,
+            title: coverInput.title,
+            totalAmount: coverInput.totalAmount,
+            transactionId,
+            updatedAt: timestamp,
+          }
+        : undefined;
+      const coverParticipants: CoverParticipant[] =
+        cover && coverInput
+          ? coverInput.participants.map((participant) => ({
+              ...participant,
+              coverExpenseId: cover.id,
+              createdAt: timestamp,
+              id: createId("part"),
+              updatedAt: timestamp,
+            }))
+          : [];
+
+      await saveReceiptExpense({
+        cover,
+        coverParticipants,
+        receiptImages,
+        receiptScan,
+        transaction,
+      });
+      setTransactions((current) => [...current, transaction]);
+
+      if (cover) {
+        setCoverExpenses((current) => [...current, cover]);
+        setCoverParticipants((current) => [...current, ...coverParticipants]);
+      }
+
+      return { cover, transaction };
+    },
+    [people],
   );
 
   const addCoverExpense = useCallback(async (input: CoverExpenseInput) => {
@@ -1270,14 +1402,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       }),
     );
 
+    await saveCoverExpenseWithParticipants({
+      cover,
+      participants: coverParticipants,
+    });
     setCoverExpenses((current) => [...current, cover]);
     setCoverParticipants((current) => [...current, ...coverParticipants]);
-    await Promise.all([
-      saveCoverExpense(cover),
-      ...coverParticipants.map((participant) =>
-        saveCoverParticipant(participant),
-      ),
-    ]);
   }, []);
 
   const deleteCoverExpense = useCallback(
@@ -1359,12 +1489,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         updatedAt: timestamp,
       };
 
+      await saveCoverSettlementWithTransaction({
+        settlement,
+        transaction,
+      });
       setTransactions((current) => [...current, transaction]);
       setCoverSettlements((current) => [...current, settlement]);
-      await Promise.all([
-        saveTransaction(transaction),
-        saveCoverSettlement(settlement),
-      ]);
     },
     [coverExpenses, coverParticipants],
   );
@@ -1443,6 +1573,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addCategory,
       addCoverExpense,
       addPerson,
+      addReceiptExpense,
       addRecurringRule,
       addSource,
       addTransaction,
@@ -1507,6 +1638,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       addCategory,
       addCoverExpense,
       addPerson,
+      addReceiptExpense,
       addRecurringRule,
       addSource,
       addTransaction,

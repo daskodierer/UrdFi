@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { createCoverFromReceipt } from "./create-transaction";
+import {
+  createCoverFromReceipt,
+  createTransactionFromReceipt,
+} from "./create-transaction";
 import type { ReceiptScanResult } from "./schema";
 
 function scanResult(): ReceiptScanResult {
@@ -71,5 +74,23 @@ describe("createCoverFromReceipt", () => {
     expect(cover.participants.every((participant) => !participant.isMe)).toBe(
       true,
     );
+  });
+});
+
+describe("createTransactionFromReceipt", () => {
+  test("preserves pasted share text verbatim in notes", () => {
+    const rawTextExport = "Original pasted text\nAlice total due: $12.34";
+    const transaction = createTransactionFromReceipt({
+      date: "2026-06-10",
+      receiptScanId: "scan-1",
+      scan: {
+        ...scanResult(),
+        rawTextExport,
+      },
+      sourceId: "src-1",
+    });
+
+    expect(transaction.notes).toBe(rawTextExport);
+    expect(transaction.receiptScanId).toBe("scan-1");
   });
 });

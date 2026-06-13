@@ -316,6 +316,78 @@ async function put<T>(storeName: StoreName, value: T) {
   }
 }
 
+type StorePutOperation = {
+  record: unknown;
+  store: StoreName;
+};
+
+async function encryptPutOperations(
+  operations: readonly StorePutOperation[],
+) {
+  const storesWithRecords = new Map<StoreName, unknown[]>();
+
+  for (const operation of operations) {
+    const records = storesWithRecords.get(operation.store) ?? [];
+
+    records.push(operation.record);
+    storesWithRecords.set(operation.store, records);
+  }
+
+  const encryptedRecordsByStore = new Map<StoreName, readonly unknown[]>();
+
+  await Promise.all(
+    Array.from(storesWithRecords.entries()).map(async ([store, records]) => {
+      encryptedRecordsByStore.set(
+        store,
+        await encryptRecordsForStore(store, records),
+      );
+    }),
+  );
+
+  const recordIndexByStore = new Map<StoreName, number>();
+
+  return operations.map((operation) => {
+    const records = encryptedRecordsByStore.get(operation.store) ?? [];
+    const index = recordIndexByStore.get(operation.store) ?? 0;
+    const record = records[index];
+
+    if (record === undefined) {
+      throw new Error(`Missing prepared record for ${operation.store}.`);
+    }
+
+    recordIndexByStore.set(operation.store, index + 1);
+
+    return {
+      record,
+      store: operation.store,
+    };
+  });
+}
+
+async function putAtomic(operations: readonly StorePutOperation[]) {
+  if (!isBrowser() || operations.length === 0) {
+    return;
+  }
+
+  const encryptedOperations = await encryptPutOperations(operations);
+  const stores = Array.from(
+    new Set(encryptedOperations.map((operation) => operation.store)),
+  );
+  const db = await openDatabase();
+
+  try {
+    const tx = db.transaction(stores, "readwrite");
+
+    for (const operation of encryptedOperations) {
+      tx.objectStore(operation.store).put(operation.record);
+    }
+
+    await transactionDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
 async function remove(storeName: StoreName, id: string) {
   const db = await openDatabase();
 
@@ -484,8 +556,31 @@ export async function deleteCoverParticipantRecord(id: string) {
   await remove("coverParticipants", id);
 }
 
+export async function saveCoverExpenseWithParticipants(input: {
+  cover: CoverExpense;
+  participants: CoverParticipant[];
+}) {
+  await putAtomic([
+    { store: "coverExpenses", record: input.cover },
+    ...input.participants.map((participant) => ({
+      store: "coverParticipants" as const,
+      record: participant,
+    })),
+  ]);
+}
+
 export async function saveCoverSettlement(settlement: CoverSettlement) {
   await put<CoverSettlement>("coverSettlements", settlement);
+}
+
+export async function saveCoverSettlementWithTransaction(input: {
+  settlement: CoverSettlement;
+  transaction: Transaction;
+}) {
+  await putAtomic([
+    { store: "transactions", record: input.transaction },
+    { store: "coverSettlements", record: input.settlement },
+  ]);
 }
 
 export async function deleteCoverSettlementRecord(id: string) {
@@ -518,6 +613,16 @@ export async function saveRecurringOccurrence(
   await put<RecurringOccurrenceRecord>("recurringOccurrences", record);
 }
 
+export async function saveRecurringOccurrenceWithTransaction(input: {
+  occurrence: RecurringOccurrenceRecord;
+  transaction: Transaction;
+}) {
+  await putAtomic([
+    { store: "transactions", record: input.transaction },
+    { store: "recurringOccurrences", record: input.occurrence },
+  ]);
+}
+
 export async function deleteRecurringOccurrenceRecord(id: string) {
   await remove("recurringOccurrences", id);
 }
@@ -530,6 +635,28 @@ export async function saveReceiptImages(images: ReceiptImage[]) {
   await Promise.all(
     images.map((image) => put<ReceiptImage>("receiptImages", image)),
   );
+}
+
+export async function saveReceiptExpense(input: {
+  cover?: CoverExpense;
+  coverParticipants?: CoverParticipant[];
+  receiptImages: ReceiptImage[];
+  receiptScan: ReceiptScan;
+  transaction: Transaction;
+}) {
+  await putAtomic([
+    { store: "receiptScans", record: input.receiptScan },
+    ...input.receiptImages.map((image) => ({
+      store: "receiptImages" as const,
+      record: image,
+    })),
+    { store: "transactions", record: input.transaction },
+    ...(input.cover ? [{ store: "coverExpenses" as const, record: input.cover }] : []),
+    ...(input.coverParticipants ?? []).map((participant) => ({
+      store: "coverParticipants" as const,
+      record: participant,
+    })),
+  ]);
 }
 
 // The receipt archive is not part of the lightweight snapshot loaded on every

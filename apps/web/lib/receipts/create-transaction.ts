@@ -9,10 +9,17 @@ import { formatShareDetailsText } from "@/lib/receipts/share-text";
 
 const DEFAULT_REMINDER_DAYS = 7;
 
+function receiptNotes(scan: ReceiptScanResult) {
+  return scan.rawTextExport?.trim()
+    ? scan.rawTextExport
+    : formatShareDetailsText(scan);
+}
+
 export function createTransactionFromReceipt(input: {
   categoryId?: string;
   date: string;
   photos?: TransactionPhoto[];
+  receiptScanId?: string;
   scan: ReceiptScanResult;
   sourceId: string;
   tags?: string[];
@@ -22,8 +29,9 @@ export function createTransactionFromReceipt(input: {
     categoryId: input.categoryId,
     currency: input.scan.currency,
     date: input.date,
-    notes: formatShareDetailsText(input.scan),
+    notes: receiptNotes(input.scan),
     photos: input.photos ?? [],
+    receiptScanId: input.receiptScanId,
     sourceId: input.sourceId,
     tags: input.tags ?? ["receipt"],
     title: input.scan.merchant ?? "Receipt",

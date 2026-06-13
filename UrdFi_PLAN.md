@@ -4,6 +4,28 @@
 
 A web-based, installable, offline-first personal finance app — inspired by [Cashew](https://cashewapp.web.app/) — with first-class **multi-source** tracking and a native **Cover** (split-the-bill) feature with full settlement tracking.
 
+## Current state (June 2026)
+
+UrdFi is now a usable early web/PWA app deployed at <https://urdfi.pages.dev/>.
+The repo lives at `E:\willi\werk\UrdFi` and uses the planned Bun workspace
+shape with `apps/web` and `apps/android`.
+
+Current status:
+
+- Web/PWA: implemented and deployable as static Cloudflare Pages output.
+- Android: TWA setup, manifest, asset-links file, helper scripts, and signing
+  notes exist; release AAB is not tracked in the repo.
+- Data model: local IndexedDB with encrypted finance stores when app lock is
+  active.
+- Core product: sources, categories, transactions, Cover, budgets, recurring
+  rules, FX, reports, backups, import/export, wipe-all, and settings are in
+  place.
+- Receipt/OCR: native scan flow and fallback `/tools/ocr` page are in place,
+  with a few persistence/linking gaps listed below.
+- Tests: unit coverage exists for finance math, receipt parsing/splitting,
+  security, backup, FX, recurring, and CSV behavior; Playwright covers the main
+  add transaction -> Cover -> settle flow plus basic accessibility checks.
+
 ---
 
 ## 1. Your locked-in choices
@@ -67,17 +89,29 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - Deploy target configured for Cloudflare Pages, with a static-first build. Avoid API routes/server runtime features unless the deployment target moves to Cloudflare Workers/OpenNext.
 - Lint, format, strict TS
 
+Current state: done, with the actual repo at `E:\willi\werk\UrdFi`. The app uses
+Next.js 16, React 19, TypeScript, Bun workspaces, static export, PWA assets,
+Cloudflare Pages settings, lint, typecheck, unit test, E2E, and build scripts.
+
 ### Phase 1 — Sources & Categories
 - CRUD for sources and categories
 - First-run wizard: pick primary currency, create the first source, seed a starter category set
 - Theming: dark/light, accent picker
 - Per-source balance auto-computed from transactions
 
+Current state: done. First-run setup creates the initial source and app lock,
+default categories are seeded, sources/categories can be edited and archived,
+and balances are computed from transactions.
+
 ### Phase 2 — Transactions
 - Core types: expense, income, transfer, refund, correction (upcoming/recurring handled in Phase 5)
 - Notes, photos (camera + file), tags
 - Search, filters, bulk select / edit / delete
 - Auto-categorize by title (learned rules)
+
+Current state: done. Transactions are managed from `/transactions`, including
+photos, tags, filters, bulk actions, transfer FX, refunds, corrections, and
+learned category rules.
 
 ### Phase 2.5 — Native Receipt Scan & Bill Split
 - Native UrdFi screen for the attached HTML app's feature set, not just an iframe:
@@ -107,6 +141,16 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
   - exclude API keys from JSON/CSV exports and backups by default
 - Add focused unit tests for receipt parsing, split math, proportional fees, discounts, rounding, and text import before building Cover on top of it.
 
+Current state: mostly done. `/transactions/scan` supports up to five images,
+Gemini OCR with a local user key, model validation, structured JSON import,
+share-text import/export, manual item edits, custom items, receipt tags, split
+math, warnings, expense creation, and optional Cover creation. Receipt scans and
+images are persisted in encrypted IndexedDB stores. Current gaps: scan/image
+archive writes are not atomic with transaction/Cover creation, transactions do
+not store a durable `receiptScanId`, `ReceiptScan` does not store a
+`transactionId`, receipt items/assignments are nested in the saved scan result
+rather than separate IndexedDB stores, and category confirmation is optional.
+
 ### Phase 3 — Cover (the core novelty)
 - Global contacts (People) CRUD + ad-hoc names
 - CoverExpense, CoverParticipant, CoverSettlement data model
@@ -116,9 +160,16 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - Reminders configurable per cover (default 7 days)
 - "Send reminder" copies a friendly text to clipboard
 
+Current state: done. `/cover` supports linked paid transactions, ad-hoc and
+global people, all four split modes, include-me behavior, per-person balances,
+reminder badges/text, and settlements that create income transactions.
+
 ### Phase 4 — Budgets v1
 - Total monthly budget with progress and "remaining this period"
 - Stretch: per-source budget
+
+Current state: done. `/budgets` supports total and source-scoped monthly
+budgets with progress, remaining amount, and Cover budget impact modes.
 
 ### Phase 5 — Recurring & Upcoming
 - Recurring rule engine (daily / weekly / monthly / yearly / custom cadence)
@@ -126,16 +177,25 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - Upcoming view, mark paid
 - Subscription monthly-total card on home
 
+Current state: done. `/recurring` supports recurring rules, upcoming
+occurrences, skip/mark-paid actions, and materialized transactions.
+
 ### Phase 6 — FX
 - Rate fetcher (free public API, no key)
 - IndexedDB cache with TTL
 - Offline fallback to last-known rate
 - Conversion in transfers and reports
 
+Current state: done. FX rates are fetched without a user key, cached locally,
+used for transfers and summaries, and fall back to the latest cached rate.
+
 ### Phase 7 — Reports & Calendar
 - Calendar grid as the home view (default landing)
 - Pie (category), line (income vs expense), per-source balances
 - Date range picker
+
+Current state: done. Home uses a calendar-first monthly view, and `/reports`
+covers category spend, income versus expense, source balances, and date ranges.
 
 ### Phase 8 — Lock & Privacy
 - PIN/passphrase setup, lock screen, idle re-lock
@@ -146,6 +206,10 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - PIN/biometric gate covers all data screens; locked state clears decrypted app data from memory where practical
 - Document recovery tradeoff clearly: forgotten PIN/passphrase means encrypted data cannot be recovered except from an export/backup the user can decrypt
 
+Current state: done for the web app. The app uses passphrase-derived WebCrypto
+keys, AES-GCM encrypted records, lock/unlock flows, idle relock, WebAuthn unlock
+where supported, and local recovery tradeoff documentation.
+
 ### Phase 9 — Backup / I-O
 - JSON full export with version field
 - Encrypted JSON backup option using the user's passphrase, plus explicit plaintext export only after unlock and confirmation
@@ -155,10 +219,17 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - Auto-backup to a device folder (Android: Documents; web: File System Access API)
 - Wipe-all with typed confirmation
 
+Current state: done. Settings includes JSON export/import, encrypted backups,
+CSV export/import with mapping, folder auto-backup where supported, and typed
+wipe-all. OCR API keys are excluded from backups by default.
+
 ### Phase 10 — Budgets v2
 - "Can I still spend X on Food for the rest of the month" per-category analysis
 - Soft guidance (not a hard cap): pace based on past N days, days remaining in calendar month, remaining allowance
 - Visualization: daily spend line + dashed pace target + highlighted remaining
+
+Current state: done. `/budgets` includes category spend guidance, remaining
+allowance, pace context, and charts for daily spending.
 
 ### Phase 11 — Android TWA
 - Bubblewrap project generated from the deployed PWA
@@ -166,11 +237,21 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 - 192/512/maskable icons
 - Signed AAB
 
+Current state: in progress. `apps/android` contains the Bubblewrap manifest,
+preflight/build/validate scripts, signing notes, and Digital Asset Links sync.
+Generated Android project files and signed AAB outputs are intentionally not
+tracked.
+
 ### Phase 12 — Polish & tests
 - Unit tests for: cover math, budget remaining, FX conversion, recurring generation
 - E2E happy path: add transaction → cover → settle
 - A11y pass, keyboard navigation, focus rings
 - Empty states, loading states, error states
+
+Current state: partially done. Unit tests cover the listed finance logic plus
+receipt parsing/splitting, security, backup, and CSV behavior. Playwright covers
+the add transaction -> Cover -> settle happy path and visible-control/focus
+checks. More manual accessibility review and release polish are still useful.
 
 ---
 
@@ -197,6 +278,11 @@ Each phase ends in something demoable. The agent picks the libraries, schema det
 | `/tools/ocr` | Fallback iframe hosting the existing HTML OCR app. |
 
 Mobile: bottom nav (Home · Transactions · Cover · Budgets · More). Desktop: side nav.
+
+Current route note: the implemented app consolidates create/edit/detail flows
+into the main resource screens. Routes such as `/transactions/new`,
+`/transactions/[id]`, `/sources/new`, `/sources/[id]`, `/cover/[id]`, and
+`/budgets/[id]` are not separate pages today.
 
 ---
 
@@ -262,6 +348,11 @@ When saved into UrdFi:
 - exclude the payer's own share from "owed back to me"
 - store the detailed share text in notes for auditability
 
+Current persistence note: receipt scans and images are archived, and the
+detailed share text is saved into transaction notes. A follow-up should add a
+durable scan-to-transaction link and make receipt archive, transaction, and
+Cover creation one consistent save operation.
+
 ### Fallback iframe contract
 
 If the HTML app is hosted at `apps/web/public/ocr/index.html`, `/tools/ocr` may iframe it. The iframe must communicate through `postMessage`; the parent should avoid scraping iframe DOM/localStorage except as a last-resort debug tool.
@@ -317,13 +408,37 @@ Parser requirements:
 
 ## 7. When you give the go-ahead
 
-1. Create the Bun workspace at `E:\willi\werk\playground\urdFi/`.
-2. Init Next.js 16 + TS strict.
-3. Add PWA shell (manifest, service worker, icons).
-4. Wire Cloudflare Pages deploy target.
-5. Build Sources & Categories + first-run wizard.
+Completed milestones:
 
-Then pause for review before moving into Transactions.
+1. Bun workspace, Next.js app, TypeScript, PWA shell, static build, and
+   Cloudflare Pages deployment path.
+2. First-run setup, sources, categories, transactions, transfers, and learned
+   categorization.
+3. Cover, people, settlements, budgets, recurring rules, FX, reports, backups,
+   app lock, WebAuthn unlock, and settings.
+4. Native receipt scan, Gemini OCR settings, fallback OCR import, receipt split
+   math, and receipt-focused unit tests.
+5. Apache-2.0 license, security policy, open-source docs, and live app link.
+
+Next milestones:
+
+1. Make receipt save atomic and add durable `receiptScanId` / `transactionId`
+   linking.
+2. Decide whether receipt items and split assignments should stay nested or move
+   to separate IndexedDB stores.
+3. Finish Android release packaging: validate Digital Asset Links against the
+   hosted site, generate the Android project, and produce a signed AAB.
+4. Run the full verification set before submission:
+
+```bash
+bun run lint
+bun run typecheck
+bun run test
+bun run test:e2e
+bun run build
+```
+
+Then pause for release review before submitting to the competition.
 
 ---
 

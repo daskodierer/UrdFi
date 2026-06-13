@@ -20,10 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/currency";
-import {
-  createCoverFromReceipt,
-  createTransactionFromReceipt,
-} from "@/lib/receipts/create-transaction";
+import { RECEIPT_PARSER_VERSION } from "@/lib/receipts/parser";
 import { parseShareDetailsText } from "@/lib/receipts/share-text";
 import type { ReceiptScanResult } from "@/lib/receipts/schema";
 
@@ -68,11 +65,9 @@ function detectMeName(scan: ReceiptScanResult) {
 }
 
 export default function OcrToolPage() {
-  const { addCoverExpense, addTransaction, categories, people, sources } =
-    useFinance();
+  const { addReceiptExpense, categories, sources } = useFinance();
   const activeSources = sources.filter((source) => !source.archived);
   const activeCategories = categories.filter((category) => !category.archived);
-  const activePeople = people.filter((person) => !person.archived);
 
   const [iframeAvailable, setIframeAvailable] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -177,40 +172,25 @@ export default function OcrToolPage() {
   }
 
   async function createFromResult() {
-    if (!result || !sourceId) {
+    if (!result || !sourceId || !categoryId) {
       return;
     }
 
-    const transaction = await addTransaction(
-      createTransactionFromReceipt({
-        categoryId: categoryId || undefined,
-        date,
-        scan: result,
-        sourceId,
-      }),
-      { learnCategory: false },
-    );
-
-    const withCover = createCover && result.memberTotals.length > 0;
-
-    if (withCover) {
-      await addCoverExpense(
-        createCoverFromReceipt({
-          date,
-          meName: meName || undefined,
-          people: activePeople.map((person) => ({
-            id: person.id,
-            name: person.name,
-          })),
-          scan: result,
-          transactionId: transaction.id,
-        }),
-      );
-    }
+    const { cover } = await addReceiptExpense({
+      categoryId,
+      createCover,
+      date,
+      images: [],
+      meName: meName || undefined,
+      parserVersion: RECEIPT_PARSER_VERSION,
+      rawModelResponse: undefined,
+      scan: result,
+      sourceId,
+    });
 
     setResult(null);
     setPasteText("");
-    setStatus(withCover ? "Created expense and cover." : "Created expense.");
+    setStatus(cover ? "Created expense and cover." : "Created expense.");
   }
 
   return (
@@ -355,7 +335,7 @@ export default function OcrToolPage() {
                   onChange={(event) => setCategoryId(event.target.value)}
                   value={categoryId}
                 >
-                  <option value="">No category</option>
+                  <option value="">Select category</option>
                   {activeCategories.map((category) => (
                     <option key={category.id} value={category.id}>
                       {category.name}
@@ -407,7 +387,7 @@ export default function OcrToolPage() {
 
             <div className="flex flex-wrap items-center gap-3">
               <Button
-                disabled={!sourceId}
+                disabled={!sourceId || !categoryId}
                 onClick={createFromResult}
                 type="button"
               >
