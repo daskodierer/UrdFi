@@ -409,6 +409,34 @@ async function remove(storeName: StoreName, id: string) {
   }
 }
 
+// Deletes records across one or more stores in a single transaction, so a
+// cascade (e.g. a transaction plus its receipt scan and images) either fully
+// applies or fully rolls back. Deletes don't touch ciphertext, so no key needed.
+export async function deleteRecordsAtomic(
+  operations: readonly { id: string; store: StoreName }[],
+) {
+  if (!isBrowser() || operations.length === 0) {
+    return;
+  }
+
+  const stores = Array.from(
+    new Set(operations.map((operation) => operation.store)),
+  );
+  const db = await openDatabase();
+
+  try {
+    const tx = db.transaction(stores, "readwrite");
+
+    for (const operation of operations) {
+      tx.objectStore(operation.store).delete(operation.id);
+    }
+
+    await transactionDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
 async function readSettings() {
   if (!isBrowser()) {
     return DEFAULT_SETTINGS;
@@ -751,6 +779,24 @@ export async function loadReceiptArchive(): Promise<{
   ]);
 
   return { receiptImages, receiptScans };
+}
+
+// Receipt images are keyed by id and encrypted at rest, so their scanId isn't a
+// queryable index. Decrypt the archive and map the given scan ids to their image
+// ids so a transaction delete can cascade to its receipt blobs.
+export async function findReceiptImageIds(
+  scanIds: readonly string[],
+): Promise<string[]> {
+  if (!isBrowser() || scanIds.length === 0) {
+    return [];
+  }
+
+  const wanted = new Set(scanIds);
+  const images = await getAll<ReceiptImage>("receiptImages");
+
+  return images
+    .filter((image) => wanted.has(image.scanId))
+    .map((image) => image.id);
 }
 
 export async function loadAutoBackupDirectory() {

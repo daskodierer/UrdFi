@@ -29,6 +29,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney, parseAmount } from "@/lib/currency";
+import { formatDateOnly } from "@/lib/format-date";
 import type {
   RecurringCadence,
   RecurringRule,
@@ -639,8 +640,7 @@ export default function RecurringPage() {
                         ) : null}
                       </div>
                       <p className="mt-1 text-sm text-muted-foreground">
-                        {new Date(occurrence.occurrenceDate).toLocaleDateString()}{" "}
-                        -{" "}
+                        {formatDateOnly(occurrence.occurrenceDate)} -{" "}
                         {formatMoney(occurrence.amount, occurrence.currency)}
                       </p>
                     </div>

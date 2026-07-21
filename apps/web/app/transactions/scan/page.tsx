@@ -16,7 +16,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useMemo, useRef, useState } from "react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Badge } from "@/components/ui/badge";
@@ -211,6 +211,8 @@ export default function ReceiptScanPage() {
   const [showKeyPrompt, setShowKeyPrompt] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [isValidatingModel, setIsValidatingModel] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const ocrAbortRef = useRef<AbortController | null>(null);
 
   const configuredApiKey =
     settings.receiptOcrApiKey.trim() || DEFAULT_GEMINI_API_KEY.trim();
@@ -350,6 +352,16 @@ export default function ReceiptScanPage() {
       return;
     }
 
+    const controller = new AbortController();
+    let timedOut = false;
+    // A stalled mobile request would otherwise hang with isExtracting stuck true
+    // and no way out but a reload (which loses the in-state images).
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 60000);
+
+    ocrAbortRef.current = controller;
     setIsExtracting(true);
     setStatus("Parsing receipt.");
 
@@ -358,17 +370,30 @@ export default function ReceiptScanPage() {
         apiKey: configuredApiKey,
         images,
         model: settings.receiptOcrModel || DEFAULT_RECEIPT_OCR_MODEL,
+        signal: controller.signal,
       });
 
       applyScan(result.scan, result.rawModelResponse);
       setStatus("Receipt parsed.");
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : "Receipt parsing failed.",
-      );
+      if (timedOut) {
+        setStatus("Receipt parsing timed out. Try again.");
+      } else if (controller.signal.aborted) {
+        setStatus("Canceled receipt parsing.");
+      } else {
+        setStatus(
+          error instanceof Error ? error.message : "Receipt parsing failed.",
+        );
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      ocrAbortRef.current = null;
       setIsExtracting(false);
     }
+  }
+
+  function cancelOcr() {
+    ocrAbortRef.current?.abort();
   }
 
   async function copyShareText() {
@@ -549,27 +574,42 @@ export default function ReceiptScanPage() {
   async function onSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!scan || !canSave) {
+    if (!scan || !canSave || isSaving) {
       return;
     }
 
-    const { cover } = await addReceiptExpense({
-      categoryId,
-      createCover,
-      date,
-      images,
-      meName: meName || undefined,
-      parserVersion: RECEIPT_PARSER_VERSION,
-      photos: imagesToTransactionPhotos(images),
-      rawModelResponse,
-      scan,
-      sourceId: effectiveSourceId,
-    });
+    setIsSaving(true);
 
-    if (cover) {
-      setStatus("Expense and Cover created.");
-    } else {
-      setStatus("Transaction created.");
+    try {
+      const { cover } = await addReceiptExpense({
+        categoryId,
+        createCover,
+        date,
+        images,
+        meName: meName || undefined,
+        parserVersion: RECEIPT_PARSER_VERSION,
+        photos: imagesToTransactionPhotos(images),
+        rawModelResponse,
+        scan,
+        sourceId: effectiveSourceId,
+      });
+
+      // Reset the imported receipt so a second submit can't create a duplicate
+      // transaction+scan+cover bundle.
+      setScan(null);
+      setImages([]);
+      setTextImport("");
+      setJsonImport("");
+      setRawModelResponse(undefined);
+      setCreateCover(false);
+      setMeName("");
+      setStatus(cover ? "Expense and Cover created." : "Transaction created.");
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Could not save the expense.",
+      );
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -676,7 +716,6 @@ export default function ReceiptScanPage() {
                 </Button>
                 <input
                   accept="image/*"
-                  capture="environment"
                   className="sr-only"
                   id="receipt-images"
                   multiple
@@ -698,6 +737,16 @@ export default function ReceiptScanPage() {
                   )}
                   Parse receipt
                 </Button>
+                {isExtracting ? (
+                  <Button
+                    onClick={cancelOcr}
+                    type="button"
+                    variant="outline"
+                  >
+                    <X aria-hidden="true" className="h-4 w-4" />
+                    Cancel
+                  </Button>
+                ) : null}
               </div>
 
               {images.length > 0 ? (
@@ -1048,9 +1097,9 @@ export default function ReceiptScanPage() {
                 </div>
               </div>
 
-              <Button disabled={!canSave} type="submit">
+              <Button disabled={!canSave || isSaving} type="submit">
                 <Save aria-hidden="true" className="h-4 w-4" />
-                Create expense
+                {isSaving ? "Saving..." : "Create expense"}
               </Button>
             </CardContent>
           </Card>

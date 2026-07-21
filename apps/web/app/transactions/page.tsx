@@ -33,6 +33,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney, parseAmount } from "@/lib/currency";
+import { formatDateOnly } from "@/lib/format-date";
 import { findCategoryRule } from "@/lib/finance/auto-categorize";
 import type {
   Category,
@@ -244,6 +245,7 @@ export default function TransactionsPage() {
     toDate: "",
     type: "all",
   });
+  const [searchInput, setSearchInput] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkCategoryId, setBulkCategoryId] = useState("");
   const [bulkSourceId, setBulkSourceId] = useState("");
@@ -318,6 +320,20 @@ export default function TransactionsPage() {
         (!transferNeedsFx ||
           parseAmount(form.destinationAmount) > 0 ||
           fxLookup !== undefined)));
+
+  // Debounce the search into the filter so the whole list isn't re-filtered and
+  // re-sorted on every keystroke (multi-second lag at ~1,500 transactions).
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      setFilters((current) =>
+        current.query === searchInput
+          ? current
+          : { ...current, query: searchInput },
+      );
+    }, 200);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [searchInput]);
 
   useEffect(() => {
     if (
@@ -831,7 +847,6 @@ export default function TransactionsPage() {
                 </Button>
                 <input
                   accept="image/*"
-                  capture="environment"
                   className="sr-only"
                   id="transaction-photos"
                   multiple
@@ -907,14 +922,9 @@ export default function TransactionsPage() {
                 <Input
                   className="pl-9"
                   id="transaction-search"
-                  onChange={(event) =>
-                    setFilters((current) => ({
-                      ...current,
-                      query: event.target.value,
-                    }))
-                  }
+                  onChange={(event) => setSearchInput(event.target.value)}
                   placeholder="Title, notes, tag"
-                  value={filters.query}
+                  value={searchInput}
                 />
               </div>
             </div>
@@ -1125,13 +1135,15 @@ export default function TransactionsPage() {
                 >
                   <CardHeader className="pb-3">
                     <div className="flex items-start gap-3">
-                      <input
-                        aria-label={`Select ${transaction.title}`}
-                        checked={isSelected}
-                        className="mt-3 h-4 w-4"
-                        onChange={() => toggleSelected(transaction.id)}
-                        type="checkbox"
-                      />
+                      <label className="-m-2 flex cursor-pointer items-center p-2">
+                        <input
+                          aria-label={`Select ${transaction.title}`}
+                          checked={isSelected}
+                          className="h-5 w-5"
+                          onChange={() => toggleSelected(transaction.id)}
+                          type="checkbox"
+                        />
+                      </label>
                       <div className="flex min-w-0 flex-1 items-start gap-3">
                         {category ? (
                           <IconBadge
@@ -1157,7 +1169,7 @@ export default function TransactionsPage() {
                             </Badge>
                           </div>
                           <CardDescription>
-                            {new Date(transaction.date).toLocaleDateString()} -{" "}
+                            {formatDateOnly(transaction.date)} -{" "}
                             {sourceForTransaction?.name ?? "Missing source"}
                             {destinationForTransaction
                               ? ` -> ${destinationForTransaction.name}`

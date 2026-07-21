@@ -151,6 +151,7 @@ export async function extractReceiptWithGemini(input: {
   apiKey: string;
   images: ReceiptOcrImage[];
   model: string;
+  signal?: AbortSignal;
 }): Promise<{ rawModelResponse: unknown; scan: ReceiptScanResult }> {
   const apiKey = requireApiKey(input.apiKey);
   const model = input.model.trim() || DEFAULT_RECEIPT_OCR_MODEL;
@@ -178,6 +179,7 @@ export async function extractReceiptWithGemini(input: {
         "x-goog-api-key": apiKey,
       },
       method: "POST",
+      signal: input.signal,
     },
   );
 

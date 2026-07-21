@@ -29,6 +29,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { computeCoverSplit, summarizeCoverDebts } from "@/lib/cover/math";
 import { formatMoney, parseAmount } from "@/lib/currency";
+import { formatDateOnly } from "@/lib/format-date";
 import type {
   CoverParticipant,
   CoverSplitMode,
@@ -321,7 +322,9 @@ export default function CoverPage() {
       await navigator.clipboard.writeText(text);
       setStatus("Reminder copied.");
     } catch {
-      setStatus(text);
+      // Don't stuff the whole sentence into the status pill; the reminder text is
+      // already shown in a copyable field on each open cover below.
+      setStatus("Couldn't copy automatically; copy the reminder text below.");
     }
   }
 
@@ -578,7 +581,7 @@ export default function CoverPage() {
                   <CardDescription>
                     Oldest:{" "}
                     {summary.oldestOpenDate
-                      ? new Date(summary.oldestOpenDate).toLocaleDateString()
+                      ? formatDateOnly(summary.oldestOpenDate)
                       : "None"}
                   </CardDescription>
                 </CardHeader>
@@ -647,7 +650,7 @@ export default function CoverPage() {
                         <CardTitle>{cover.title}</CardTitle>
                         <CardDescription>
                           {participant.personName} ·{" "}
-                          {new Date(cover.date).toLocaleDateString()}
+                          {formatDateOnly(cover.date)}
                         </CardDescription>
                       </div>
                       <div className="flex flex-wrap gap-2">

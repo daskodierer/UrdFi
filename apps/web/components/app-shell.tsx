@@ -112,7 +112,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           ) : null}
         </aside>
 
-        <div className="min-w-0 pb-20 lg:pb-0">
+        <div className="min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
           <header className="sticky top-0 z-30 border-b bg-background/88 px-4 py-3 backdrop-blur lg:hidden">
             <div className="flex items-center justify-between gap-3">
               <UrdFiLogo />
@@ -143,7 +143,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t bg-card/94 backdrop-blur lg:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t bg-card/94 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
         {MOBILE_NAV.map((item) => {
           const active = isActive(pathname, item.href);
           const Icon = item.icon;

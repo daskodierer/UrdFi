@@ -23,17 +23,15 @@ import {
 } from "@/lib/finance/defaults";
 import {
   deleteBudgetRecord,
-  deleteCoverExpenseRecord,
-  deleteCoverParticipantRecord,
-  deleteCoverSettlementRecord,
   deleteCategoryRecord,
   deletePersonRecord,
+  deleteRecordsAtomic,
   deleteRecurringOccurrenceRecord,
   deleteRecurringRuleRecord,
   deleteSourceRecord,
-  deleteTransactionRecord,
   clearAllData,
   encryptBackupWithActiveKey,
+  findReceiptImageIds,
   FINANCE_SCHEMA_VERSION,
   loadFinanceSettings,
   loadFinanceSnapshot,
@@ -552,6 +550,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     }
 
     const timeoutId = window.setTimeout(() => {
+      // Only the visible tab writes the single shared recovery file. A stale
+      // background tab firing its own debounced backup would otherwise overwrite
+      // that file with a snapshot missing another tab's writes.
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+
       void runAutoBackup();
     }, 2500);
 
@@ -1209,21 +1214,66 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [learnCategoryRule, transactions],
   );
 
-  const deleteTransaction = useCallback(async (id: string) => {
-    setTransactions((current) =>
-      current.filter((transaction) => transaction.id !== id),
-    );
-    await deleteTransactionRecord(id);
-  }, []);
+  const deleteTransaction = useCallback(
+    async (id: string) => {
+      // Cascade to the linked receipt archive; otherwise the encrypted scan and
+      // image blobs orphan (persisting "deleted" photos and re-exporting into
+      // every backup forever).
+      const existing = transactions.find(
+        (transaction) => transaction.id === id,
+      );
+      const receiptScanId = existing?.receiptScanId;
 
-  const bulkDeleteTransactions = useCallback(async (ids: string[]) => {
-    const selected = new Set(ids);
+      setTransactions((current) =>
+        current.filter((transaction) => transaction.id !== id),
+      );
 
-    setTransactions((current) =>
-      current.filter((transaction) => !selected.has(transaction.id)),
-    );
-    await Promise.all(ids.map((id) => deleteTransactionRecord(id)));
-  }, []);
+      const imageIds = receiptScanId
+        ? await findReceiptImageIds([receiptScanId])
+        : [];
+
+      await deleteRecordsAtomic([
+        { id, store: "transactions" },
+        ...(receiptScanId
+          ? [{ id: receiptScanId, store: "receiptScans" as const }]
+          : []),
+        ...imageIds.map((imageId) => ({
+          id: imageId,
+          store: "receiptImages" as const,
+        })),
+      ]);
+    },
+    [transactions],
+  );
+
+  const bulkDeleteTransactions = useCallback(
+    async (ids: string[]) => {
+      const selected = new Set(ids);
+      const receiptScanIds = transactions
+        .filter((transaction) => selected.has(transaction.id))
+        .map((transaction) => transaction.receiptScanId)
+        .filter((value): value is string => Boolean(value));
+
+      setTransactions((current) =>
+        current.filter((transaction) => !selected.has(transaction.id)),
+      );
+
+      const imageIds = await findReceiptImageIds(receiptScanIds);
+
+      await deleteRecordsAtomic([
+        ...ids.map((id) => ({ id, store: "transactions" as const })),
+        ...receiptScanIds.map((scanId) => ({
+          id: scanId,
+          store: "receiptScans" as const,
+        })),
+        ...imageIds.map((imageId) => ({
+          id: imageId,
+          store: "receiptImages" as const,
+        })),
+      ]);
+    },
+    [transactions],
+  );
 
   const bulkUpdateTransactions = useCallback(
     async (ids: string[], patch: TransactionPatch) => {
@@ -1492,6 +1542,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           settlement.coverExpenseId === id ||
           participantIds.has(settlement.participantId),
       );
+      // Each settlement booked an income transaction; remove those too, or they
+      // dangle with a dead transactionId once the cover is gone.
+      const settlementTransactionIds = new Set(
+        settlements
+          .map((settlement) => settlement.transactionId)
+          .filter((value): value is string => Boolean(value)),
+      );
 
       setCoverExpenses((current) => current.filter((cover) => cover.id !== id));
       setCoverParticipants((current) =>
@@ -1504,14 +1561,25 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
             !participantIds.has(settlement.participantId),
         ),
       );
-      await Promise.all([
-        deleteCoverExpenseRecord(id),
-        ...participants.map((participant) =>
-          deleteCoverParticipantRecord(participant.id),
+      setTransactions((current) =>
+        current.filter(
+          (transaction) => !settlementTransactionIds.has(transaction.id),
         ),
-        ...settlements.map((settlement) =>
-          deleteCoverSettlementRecord(settlement.id),
-        ),
+      );
+      await deleteRecordsAtomic([
+        { id, store: "coverExpenses" },
+        ...participants.map((participant) => ({
+          id: participant.id,
+          store: "coverParticipants" as const,
+        })),
+        ...settlements.map((settlement) => ({
+          id: settlement.id,
+          store: "coverSettlements" as const,
+        })),
+        ...Array.from(settlementTransactionIds).map((transactionId) => ({
+          id: transactionId,
+          store: "transactions" as const,
+        })),
       ]);
     },
     [coverParticipants, coverSettlements],

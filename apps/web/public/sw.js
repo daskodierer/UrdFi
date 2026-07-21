@@ -55,10 +55,14 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const clone = response.clone();
-          caches
-            .open(RUNTIME_CACHE)
-            .then((cache) => cache.put(event.request, clone));
+          // Only cache successful navigations; otherwise a transient 500/404 HTML
+          // page gets stored and later replayed as the offline copy.
+          if (response.ok) {
+            const clone = response.clone();
+            caches
+              .open(RUNTIME_CACHE)
+              .then((cache) => cache.put(event.request, clone));
+          }
 
           return response;
         })
@@ -78,23 +82,53 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets (hashed /_next chunks, icons, manifest): cache-first; they
-  // are content-addressed/immutable so a cache hit is always correct.
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return (
-        cached ??
-        fetch(event.request).then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches
-              .open(RUNTIME_CACHE)
-              .then((cache) => cache.put(event.request, clone));
-          }
+  // Hashed build assets are content-addressed/immutable, so cache-first is
+  // always correct and fastest.
+  if (url.pathname.startsWith("/_next/static/")) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        return (
+          cached ??
+          fetch(event.request).then((response) => {
+            if (response.ok) {
+              const clone = response.clone();
+              caches
+                .open(RUNTIME_CACHE)
+                .then((cache) => cache.put(event.request, clone));
+            }
 
-          return response;
-        })
-      );
-    }),
+            return response;
+          })
+        );
+      }),
+    );
+
+    return;
+  }
+
+  // Everything else same-origin (non-hashed RSC .txt payloads, manifest, icons,
+  // offline.html): network-first so a redeploy's fresh payloads win, falling
+  // back to the cached copy when offline.
+  event.respondWith(
+    fetch(event.request)
+      .then((response) => {
+        if (response.ok) {
+          const clone = response.clone();
+          caches
+            .open(RUNTIME_CACHE)
+            .then((cache) => cache.put(event.request, clone));
+        }
+
+        return response;
+      })
+      .catch(async () => {
+        return (
+          (await caches.match(event.request)) ??
+          new Response("Offline", {
+            headers: { "Content-Type": "text/plain" },
+            status: 503,
+          })
+        );
+      }),
   );
 });

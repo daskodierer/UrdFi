@@ -35,6 +35,19 @@ function todayInputValue() {
   return date.toISOString().slice(0, 10);
 }
 
+function isValidMemberTotal(value: unknown): boolean {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const member = value as Record<string, unknown>;
+
+  return (
+    typeof member.personName === "string" &&
+    typeof member.totalDue === "number"
+  );
+}
+
 // Validates an untrusted postMessage payload into a ReceiptScanResult. The
 // create helpers only read currency/totalPaid/merchant/memberTotals, but we
 // require the full array shape so a malformed message is rejected at the door.
@@ -52,6 +65,13 @@ function coerceScanResult(payload: unknown): ReceiptScanResult | null {
     !Array.isArray(candidate.receipts) ||
     !Array.isArray(candidate.memberTotals)
   ) {
+    return null;
+  }
+
+  // Element-shape check: createCoverFromReceipt calls .trim() on personName and
+  // books totalDue as money, so a malformed member ({} or {personName: 123})
+  // would crash the (otherwise uncaught) save. Reject the whole payload instead.
+  if (!candidate.memberTotals.every(isValidMemberTotal)) {
     return null;
   }
 
@@ -79,6 +99,7 @@ export default function OcrToolPage() {
   const [date, setDate] = useState(todayInputValue);
   const [meName, setMeName] = useState("");
   const [createCover, setCreateCover] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
 
   const memberNames = useMemo(
     () =>
@@ -178,25 +199,37 @@ export default function OcrToolPage() {
   }
 
   async function createFromResult() {
-    if (!result || !sourceId || !categoryId) {
+    if (!result || !sourceId || !categoryId || !date || isSaving) {
       return;
     }
 
-    const { cover } = await addReceiptExpense({
-      categoryId,
-      createCover,
-      date,
-      images: [],
-      meName: meName || undefined,
-      parserVersion: RECEIPT_PARSER_VERSION,
-      rawModelResponse: undefined,
-      scan: result,
-      sourceId,
-    });
+    setIsSaving(true);
 
-    setResult(null);
-    setPasteText("");
-    setStatus(cover ? "Created expense and cover." : "Created expense.");
+    try {
+      const { cover } = await addReceiptExpense({
+        categoryId,
+        createCover,
+        date,
+        images: [],
+        meName: meName || undefined,
+        parserVersion: RECEIPT_PARSER_VERSION,
+        rawModelResponse: undefined,
+        scan: result,
+        sourceId,
+      });
+
+      setResult(null);
+      setPasteText("");
+      setStatus(cover ? "Created expense and cover." : "Created expense.");
+    } catch (error) {
+      setStatus(
+        error instanceof Error
+          ? error.message
+          : "Could not create the transaction.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
@@ -394,12 +427,12 @@ export default function OcrToolPage() {
 
             <div className="flex flex-wrap items-center gap-3">
               <Button
-                disabled={!sourceId || !categoryId}
+                disabled={!sourceId || !categoryId || !date || isSaving}
                 onClick={createFromResult}
                 type="button"
               >
                 <Save aria-hidden="true" className="h-4 w-4" />
-                Create transaction
+                {isSaving ? "Creating..." : "Create transaction"}
               </Button>
               <Button
                 onClick={() => setResult(null)}
