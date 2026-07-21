@@ -37,7 +37,10 @@ const AUTO_BACKUP_DIRECTORY_KEY = "autoBackupDirectory";
 
 // Stamped into backups. It changes only when the portable snapshot shape is
 // incompatible, not when device-local stores such as file handles are added.
-export const FINANCE_SCHEMA_VERSION = 6;
+// Bumped to 7 when receiptScans/receiptImages joined the portable snapshot so
+// pre-receipt v6 backups are rejected on import rather than silently wiping the
+// current receipt archive.
+export const FINANCE_SCHEMA_VERSION = 7;
 
 type StoreName =
   | "settings"
@@ -493,11 +496,63 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
   };
 }
 
-export async function saveSettings(settings: FinanceSettings) {
-  await put<SettingsRecord>("settings", {
-    key: SETTINGS_KEY,
-    value: await toStoredSettingsValue(settings),
-  });
+// Read-modify-write a subset of settings fields inside a single transaction, so
+// a concurrent tab writing *other* fields (e.g. the app-lock salt/keyCheck) is
+// never clobbered by a stale full-record overwrite. Only the keys present in
+// `partial` change; every other field is preserved from the freshly-read
+// record. This is the sole write path for settings — there is deliberately no
+// "overwrite the whole record from an in-memory snapshot" primitive.
+export async function patchSettings(
+  partial: Partial<FinanceSettings>,
+): Promise<FinanceSettings> {
+  if (!isBrowser()) {
+    return { ...DEFAULT_SETTINGS, ...partial };
+  }
+
+  // The Gemini API key is field-encrypted; encrypt it before opening the
+  // transaction because crypto.subtle is async and would auto-close an open
+  // IDB transaction mid-flight.
+  const apiKeyProvided = "receiptOcrApiKey" in partial;
+  let apiKeyCipher: CiphertextPayload | undefined;
+
+  if (apiKeyProvided && partial.receiptOcrApiKey) {
+    if (!activeKey) {
+      throw new Error("Cannot store the OCR API key while UrdFi is locked.");
+    }
+
+    apiKeyCipher = await encryptText(partial.receiptOcrApiKey, activeKey);
+  }
+
+  const fieldPartial: Partial<FinanceSettings> = { ...partial };
+  delete fieldPartial.receiptOcrApiKey;
+
+  const db = await openDatabase();
+
+  try {
+    const tx = db.transaction("settings", "readwrite");
+    const store = tx.objectStore("settings");
+    const record = await requestToPromise<
+      { key: string; value: StoredSettingsValue } | undefined
+    >(store.get(SETTINGS_KEY));
+    const base: StoredSettingsValue = { ...DEFAULT_SETTINGS, ...record?.value };
+    const merged: StoredSettingsValue = {
+      ...base,
+      ...fieldPartial,
+      // Keep the API key out of the plaintext record; carry the (possibly
+      // updated, otherwise preserved) cipher instead.
+      receiptOcrApiKey: "",
+      receiptOcrApiKeyCipher: apiKeyProvided
+        ? apiKeyCipher
+        : base.receiptOcrApiKeyCipher,
+    };
+
+    store.put({ key: SETTINGS_KEY, value: merged } satisfies SettingsRecord);
+    await transactionDone(tx);
+
+    return fromStoredSettingsValue(merged);
+  } finally {
+    db.close();
+  }
 }
 
 export async function saveSource(source: Source) {

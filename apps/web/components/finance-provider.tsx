@@ -48,7 +48,7 @@ import {
   saveRecurringOccurrence,
   saveRecurringOccurrenceWithTransaction,
   saveRecurringRule,
-  saveSettings,
+  patchSettings,
   saveSource,
   saveTransaction,
 } from "@/lib/finance/indexed-db";
@@ -408,15 +408,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(
     async (partial: Partial<FinanceSettings>) => {
-      const next = {
-        ...settings,
-        ...partial,
-      };
-
-      setSettings(next);
-      await saveSettings(next);
+      // Optimistically apply the delta for a snappy UI, then persist only that
+      // delta via a read-modify-write so a concurrent tab's writes to other
+      // settings fields (e.g. the app-lock salt) survive.
+      setSettings((current) => ({ ...current, ...partial }));
+      await patchSettings(partial);
     },
-    [settings],
+    [],
   );
 
   const buildSnapshot = useCallback(
@@ -611,6 +609,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
         return { ok: true };
       } catch (error) {
+        // The key was set before replaceAllData ran. If that write failed the
+        // salt was never persisted, so drop the key rather than leave it live —
+        // otherwise a later save would encrypt records under a salt that can
+        // never be re-derived, permanently orphaning them.
+        setRecordEncryptionKey(null);
+
         return {
           error:
             error instanceof Error
@@ -714,7 +718,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         setSettings(nextSettings);
         setIsAppUnlocked(true);
         setAppLockError(null);
-        await saveSettings(nextSettings);
+        await patchSettings({ appLock: nextSettings.appLock });
 
         return { ok: true };
       } catch (error) {
@@ -745,7 +749,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     };
 
     setSettings(nextSettings);
-    await saveSettings(nextSettings);
+    await patchSettings({ appLock: nextSettings.appLock });
   }, [settings]);
 
   const updateAppLockIdleTimeout = useCallback(
@@ -765,7 +769,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       };
 
       setSettings(nextSettings);
-      await saveSettings(nextSettings);
+      await patchSettings({ appLock: nextSettings.appLock });
     },
     [settings],
   );
@@ -1541,17 +1545,36 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         };
 
         setRecordEncryptionKey(key);
+
+        try {
+          // One atomic, fully-encrypted write of the starter data. If it throws,
+          // the transaction rolls back (no salt persisted) and we drop the key
+          // below so no later save can encrypt under an unpersisted salt.
+          await replaceAllData({
+            budgets: [],
+            categories: seeded,
+            categoryRules: [],
+            coverExpenses: [],
+            coverParticipants: [],
+            coverSettlements: [],
+            fxRates: [],
+            people: [],
+            recurringOccurrences: [],
+            recurringRules: [],
+            settings: nextSettings,
+            sources: [source],
+            transactions: [],
+          });
+        } catch (error) {
+          setRecordEncryptionKey(null);
+          throw error;
+        }
+
         setSettings(nextSettings);
         setSources((current) => [...current, source]);
         setCategories(seeded);
         setIsAppUnlocked(true);
         setAppLockError(null);
-
-        await Promise.all([
-          saveSettings(nextSettings),
-          saveSource(source),
-          categories.length > 0 ? Promise.resolve() : saveCategories(seeded),
-        ]);
 
         return { ok: true };
       } catch (error) {
