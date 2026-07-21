@@ -1,3 +1,4 @@
+import { currencyDecimals } from "@/lib/currency";
 import type {
   Budget,
   CoverExpense,
@@ -30,8 +31,10 @@ export type CategorySpendAnalysis = {
   remainingAfterPlanned: number;
 };
 
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+function roundMoney(value: number, decimals = 2) {
+  const factor = 10 ** decimals;
+
+  return Math.round((value + Number.EPSILON) * factor) / factor;
 }
 
 function positive(value: number) {
@@ -116,6 +119,8 @@ export function computeCategorySpendAnalysis(input: {
 }): CategorySpendAnalysis {
   const coverExpenses = input.coverExpenses ?? [];
   const coverParticipants = input.coverParticipants ?? [];
+  const decimals = currencyDecimals(input.budget.currency);
+  const money = (value: number) => roundMoney(value, decimals);
   const { end, endKey, start, startKey } = getCalendarMonthBounds(input.month);
   const today = input.today ?? new Date();
   const clampedToday = today < start ? start : today > end ? end : today;
@@ -141,7 +146,7 @@ export function computeCategorySpendAnalysis(input: {
       continue;
     }
 
-    dailySpend[day - 1] = roundMoney(
+    dailySpend[day - 1] = money(
       dailySpend[day - 1] +
         transactionSpendAmount({
           budget: input.budget,
@@ -152,7 +157,7 @@ export function computeCategorySpendAnalysis(input: {
     );
   }
 
-  const categorySpent = roundMoney(
+  const categorySpent = money(
     Math.max(
       dailySpend.reduce((sum, amount) => sum + amount, 0),
       0,
@@ -166,26 +171,24 @@ export function computeCategorySpendAnalysis(input: {
     today: clampedToday,
     transactions: input.transactions,
   });
-  const plannedSpend = roundMoney(positive(input.plannedSpend));
+  const plannedSpend = money(positive(input.plannedSpend));
   const monthlyBudgetRemaining = budgetSummary.remaining;
-  const remainingAfterPlanned = roundMoney(
-    monthlyBudgetRemaining - plannedSpend,
-  );
+  const remainingAfterPlanned = money(monthlyBudgetRemaining - plannedSpend);
   const daysRemaining = budgetSummary.daysRemaining;
   const historyDays = Math.max(Math.floor(input.historyDays ?? 7), 1);
   const historyStart = Math.max(0, todayIndex - historyDays + 1);
   const historyWindow = dailySpend.slice(historyStart, todayIndex + 1);
-  const recentDailyPace = roundMoney(
+  const recentDailyPace = money(
     historyWindow.reduce((sum, amount) => sum + amount, 0) /
       Math.max(historyWindow.length, 1),
   );
-  const projectedRestSpend = roundMoney(recentDailyPace * daysRemaining);
-  const afterPlannedDailyAllowance = roundMoney(
+  const projectedRestSpend = money(recentDailyPace * daysRemaining);
+  const afterPlannedDailyAllowance = money(
     daysRemaining > 0
       ? remainingAfterPlanned / daysRemaining
       : remainingAfterPlanned,
   );
-  const paceTarget = roundMoney(
+  const paceTarget = money(
     daysRemaining > 0
       ? monthlyBudgetRemaining / daysRemaining
       : monthlyBudgetRemaining,
@@ -206,7 +209,7 @@ export function computeCategorySpendAnalysis(input: {
       dayOfMonth: index + 1,
       inRemainingWindow: toDateKey(date) > todayKey,
       paceTarget,
-      spend: roundMoney(Math.max(spend, 0)),
+      spend: money(Math.max(spend, 0)),
     };
   });
 

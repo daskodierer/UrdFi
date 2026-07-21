@@ -1,44 +1,9 @@
+import { parseCurrencyAmount } from "@/lib/currency";
 import type { ReceiptScanResult } from "@/lib/receipts/schema";
 
-export function parseCurrencyAmount(value: string) {
-  const trimmed = value.trim();
-  const negative =
-    /\((.*)\)/.test(trimmed) ||
-    /(^|[:\s])- ?(?:[$€£]|\d|rp\b|idr\b|usd\b|eur\b|gbp\b)/i.test(trimmed);
-  const hasRupiah = /\b(idr|rp)\b/i.test(trimmed);
-  const numeric = trimmed
-    .replace(/[^\d.,-]/g, "")
-    .replace(/^-/, "")
-    .replace(/-/g, "");
-  const lastComma = numeric.lastIndexOf(",");
-  const lastDot = numeric.lastIndexOf(".");
-  const separator = lastComma > lastDot ? "," : lastDot > -1 ? "." : "";
-  let normalized = numeric;
-
-  if (separator) {
-    const parts = numeric.split(separator);
-    const finalGroup = parts.at(-1) ?? "";
-    const looksLikeThousands =
-      hasRupiah ||
-      (finalGroup.length === 3 && parts.length > 1) ||
-      parts.length > 2;
-
-    if (looksLikeThousands) {
-      normalized = numeric.replace(/[.,]/g, "");
-    } else {
-      const integer = parts.slice(0, -1).join("").replace(/[.,]/g, "");
-      normalized = `${integer}.${finalGroup}`;
-    }
-  }
-
-  const parsed = Number(normalized);
-
-  if (!Number.isFinite(parsed)) {
-    return 0;
-  }
-
-  return negative ? -parsed : parsed;
-}
+// Re-exported for existing importers; the implementation now lives in the
+// shared money parser (@/lib/currency).
+export { parseCurrencyAmount };
 
 function detectCurrency(text: string) {
   if (/\b(idr|rp)\b/i.test(text)) {

@@ -1,3 +1,4 @@
+import { parseMoneyValue } from "@/lib/currency";
 import type {
   Category,
   Source,
@@ -68,10 +69,33 @@ function normalizeLookup(value: string) {
 }
 
 function parseNumber(value: string) {
-  const normalized = value.replace(/[^0-9.+-]/g, "");
-  const parsed = Number(normalized);
+  // Locale-aware (decimal-comma, thousands, "(...)"-negatives). NaN when there
+  // is no number, so the "amount is required" check below actually fires.
+  return parseMoneyValue(value) ?? Number.NaN;
+}
 
-  return Number.isFinite(parsed) ? parsed : Number.NaN;
+// Accepts a strict civil date "YYYY-MM-DD" (optionally with a trailing time),
+// validated as a real calendar date. Returns the normalized date part or null.
+// Anything else is rejected rather than stored verbatim and mis-bucketed.
+function normalizeCsvDate(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+
+  if (!match) {
+    return null;
+  }
+
+  const [, year, month, day] = match;
+  const asDate = new Date(Number(year), Number(month) - 1, Number(day));
+
+  if (
+    asDate.getFullYear() !== Number(year) ||
+    asDate.getMonth() !== Number(month) - 1 ||
+    asDate.getDate() !== Number(day)
+  ) {
+    return null;
+  }
+
+  return `${year}-${month}-${day}`;
 }
 
 function parseTransactionType(value: string): TransactionType {
@@ -245,7 +269,7 @@ export function buildTransactionsFromCsv(input: {
 
   input.rows.forEach((row, index) => {
     const rowNumber = index + 2;
-    const date = cell(row, input.mapping, "date");
+    const rawDate = cell(row, input.mapping, "date");
     const title = cell(row, input.mapping, "title");
     const amount = parseNumber(cell(row, input.mapping, "amount"));
     const sourceText = cell(row, input.mapping, "source");
@@ -259,8 +283,17 @@ export function buildTransactionsFromCsv(input: {
       ? sources.get(normalizeLookup(destinationText))
       : null;
 
-    if (!date) {
+    if (!rawDate) {
       errors.push(`Row ${rowNumber}: date is required.`);
+      return;
+    }
+
+    const date = normalizeCsvDate(rawDate);
+
+    if (!date) {
+      errors.push(
+        `Row ${rowNumber}: date "${rawDate}" must be a valid YYYY-MM-DD date.`,
+      );
       return;
     }
 
@@ -298,7 +331,21 @@ export function buildTransactionsFromCsv(input: {
       return;
     }
 
-    const currency = cell(row, input.mapping, "currency").toUpperCase();
+    const rawCurrency = cell(row, input.mapping, "currency").toUpperCase();
+    const currency = /^[A-Z]{3}$/.test(rawCurrency)
+      ? rawCurrency
+      : input.defaultCurrency;
+
+    // A cross-currency transfer needs a converted received amount, which the CSV
+    // doesn't carry and this pure builder can't compute (no FX rates). Reject the
+    // row instead of crediting the destination the raw source number.
+    if (destination && destination.currency !== currency) {
+      errors.push(
+        `Row ${rowNumber}: cross-currency transfer to "${destinationText}" needs a converted received amount; import it manually.`,
+      );
+      return;
+    }
+
     const tags = cell(row, input.mapping, "tags")
       .split(/[;,]/)
       .map((tag) => tag.trim())
@@ -307,9 +354,7 @@ export function buildTransactionsFromCsv(input: {
     inputs.push({
       amount,
       categoryId: category?.id,
-      currency: /^[A-Z]{3}$/.test(currency)
-        ? currency
-        : input.defaultCurrency,
+      currency,
       date,
       destinationAmount: destination ? amount : undefined,
       destinationSourceId: destination?.id,

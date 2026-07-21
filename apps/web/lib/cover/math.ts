@@ -1,3 +1,4 @@
+import { currencyDecimals } from "@/lib/currency";
 import { parseLocalDate } from "@/lib/finance/dates";
 import type { CoverSplitMode } from "@/lib/finance/types";
 
@@ -82,11 +83,13 @@ function allocateProportionally(
 }
 
 export function computeCoverSplit(input: {
+  currency: string;
   mode: CoverSplitMode;
   participants: CoverSplitDraft[];
   totalAmount: number;
 }): CoverSplitResult {
-  const totalAmount = roundMoney(positive(input.totalAmount));
+  const decimals = currencyDecimals(input.currency);
+  const totalAmount = roundMoney(positive(input.totalAmount), decimals);
   const participants = input.participants
     .map((participant) => ({
       ...participant,
@@ -102,19 +105,23 @@ export function computeCoverSplit(input: {
             index,
             weight: participant.value || 1,
           })),
+          decimals,
         )
       : input.mode === "amount"
         ? new Map(
             participants.map((participant, index) => [
               index,
-              roundMoney(positive(participant.value)),
+              roundMoney(positive(participant.value), decimals),
             ]),
           )
         : input.mode === "percent"
           ? new Map(
               participants.map((participant, index) => [
                 index,
-                roundMoney((totalAmount * positive(participant.value)) / 100),
+                roundMoney(
+                  (totalAmount * positive(participant.value)) / 100,
+                  decimals,
+                ),
               ]),
             )
           : allocateProportionally(
@@ -123,23 +130,27 @@ export function computeCoverSplit(input: {
                 index,
                 weight: positive(participant.value),
               })),
+              decimals,
             );
 
   const computed = participants.map((participant, index) => ({
     isMe: Boolean(participant.isMe),
     personId: participant.personId,
     personName: participant.personName,
-    shareAmount: roundMoney(allocations.get(index) ?? 0),
+    shareAmount: roundMoney(allocations.get(index) ?? 0, decimals),
     splitMode: input.mode,
     splitValue:
-      input.mode === "equal" ? 1 : roundMoney(positive(participant.value)),
+      input.mode === "equal"
+        ? 1
+        : roundMoney(positive(participant.value), decimals),
   }));
   const totalAssigned = roundMoney(
     computed.reduce((sum, participant) => sum + participant.shareAmount, 0),
+    decimals,
   );
 
   return {
-    imbalance: roundMoney(totalAmount - totalAssigned),
+    imbalance: roundMoney(totalAmount - totalAssigned, decimals),
     participants: computed,
     totalAssigned,
   };
@@ -193,10 +204,16 @@ export function summarizeCoverDebts(input: {
     }
 
     const cover = input.covers.find((item) => item.id === participant.coverExpenseId);
-    const settled = settlementsByParticipant.get(participant.id) ?? 0;
-    const openAmount = roundMoney(participant.shareAmount - settled);
 
-    if (!cover || openAmount <= 0) {
+    if (!cover) {
+      continue;
+    }
+
+    const decimals = currencyDecimals(cover.currency);
+    const settled = settlementsByParticipant.get(participant.id) ?? 0;
+    const openAmount = roundMoney(participant.shareAmount - settled, decimals);
+
+    if (openAmount <= 0) {
       continue;
     }
 
@@ -221,7 +238,7 @@ export function summarizeCoverDebts(input: {
       overdueCount:
         existing.overdueCount + (ageDays >= cover.reminderDays ? 1 : 0),
       personName: participant.personName,
-      totalOwed: roundMoney(existing.totalOwed + openAmount),
+      totalOwed: roundMoney(existing.totalOwed + openAmount, decimals),
     });
   }
 

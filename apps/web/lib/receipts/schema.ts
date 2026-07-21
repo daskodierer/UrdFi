@@ -4,7 +4,8 @@ export type ReceiptWarningCode =
   | "unassigned-item"
   | "fixed-split-exceeds-item"
   | "zero-split-weight"
-  | "rounding-adjustment";
+  | "rounding-adjustment"
+  | "totals-mismatch";
 
 export interface ReceiptSplitAssignment {
   personName: string;

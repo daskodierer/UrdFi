@@ -5,6 +5,7 @@ import { computeCoverSplit, summarizeCoverDebts } from "./math";
 describe("computeCoverSplit", () => {
   test("splits equally with rounding", () => {
     const result = computeCoverSplit({
+      currency: "USD",
       mode: "equal",
       participants: [
         { personName: "Me", isMe: true, value: 1 },
@@ -45,6 +46,7 @@ describe("computeCoverSplit", () => {
 
   test("keeps amount split imbalance visible", () => {
     const result = computeCoverSplit({
+      currency: "USD",
       mode: "amount",
       participants: [
         { personName: "Alice", value: 30 },
@@ -59,6 +61,7 @@ describe("computeCoverSplit", () => {
 
   test("allocates percent and share splits proportionally", () => {
     const percent = computeCoverSplit({
+      currency: "USD",
       mode: "percent",
       participants: [
         { personName: "Alice", value: 25 },
@@ -67,6 +70,7 @@ describe("computeCoverSplit", () => {
       totalAmount: 80,
     });
     const shares = computeCoverSplit({
+      currency: "USD",
       mode: "shares",
       participants: [
         { personName: "Alice", value: 1 },
@@ -83,6 +87,25 @@ describe("computeCoverSplit", () => {
       20,
       60,
     ]);
+  });
+
+  test("rounds 0-decimal currencies to whole units", () => {
+    const result = computeCoverSplit({
+      currency: "IDR",
+      mode: "equal",
+      participants: [
+        { personName: "Me", isMe: true, value: 1 },
+        { personName: "Alice", value: 1 },
+        { personName: "Ben", value: 1 },
+      ],
+      totalAmount: 100_000,
+    });
+
+    expect(result.participants.map((participant) => participant.shareAmount)).toEqual([
+      33_334, 33_333, 33_333,
+    ]);
+    expect(result.totalAssigned).toBe(100_000);
+    expect(result.imbalance).toBe(0);
   });
 });
 

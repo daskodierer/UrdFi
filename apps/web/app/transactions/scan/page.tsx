@@ -32,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { formatMoney } from "@/lib/currency";
+import { formatMoney, parseCurrencyAmount } from "@/lib/currency";
 import type { TransactionPhoto } from "@/lib/finance/types";
 import { createId, nowIso } from "@/lib/id";
 import {
@@ -76,9 +76,7 @@ function todayInputValue() {
 }
 
 function parseNumber(value: string) {
-  const parsed = Number(value.replace(/,/g, ""));
-
-  return Number.isFinite(parsed) ? parsed : 0;
+  return parseCurrencyAmount(value);
 }
 
 function parseOptionalNumber(value: string) {

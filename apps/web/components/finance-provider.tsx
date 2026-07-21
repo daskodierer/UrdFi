@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -1269,6 +1270,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [saveOccurrenceStatus],
   );
 
+  // In-flight (ruleId::occurrenceDate) keys, held synchronously across the async
+  // save so a double-click can't create two paid transactions for one occurrence.
+  const paidOccurrenceLock = useRef<Set<string>>(new Set());
   const markRecurringOccurrencePaid = useCallback(
     async (input: { occurrenceDate: string; ruleId: string }) => {
       const rule = recurringRules.find((item) => item.id === input.ruleId);
@@ -1278,7 +1282,16 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       }
 
       // Idempotency: if this occurrence already has a paid transaction, don't
-      // materialize a duplicate (guards double-clicks / repeated catch-up).
+      // materialize a duplicate (guards double-clicks / repeated catch-up). The
+      // React-state guard below reads a closure snapshot, so two fast clicks
+      // both pass it before either save lands; a synchronous in-flight lock on
+      // (ruleId, occurrenceDate) closes that window.
+      const lockKey = `${input.ruleId}::${input.occurrenceDate}`;
+
+      if (paidOccurrenceLock.current.has(lockKey)) {
+        return;
+      }
+
       const existingOccurrence = recurringOccurrences.find(
         (record) =>
           record.ruleId === input.ruleId &&
@@ -1291,6 +1304,8 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       ) {
         return;
       }
+
+      paidOccurrenceLock.current.add(lockKey);
 
       const timestamp = nowIso();
       const transaction: Transaction = {
@@ -1331,10 +1346,15 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
             updatedAt: timestamp,
           };
 
-      await saveRecurringOccurrenceWithTransaction({
-        occurrence,
-        transaction,
-      });
+      try {
+        await saveRecurringOccurrenceWithTransaction({
+          occurrence,
+          transaction,
+        });
+      } finally {
+        paidOccurrenceLock.current.delete(lockKey);
+      }
+
       setTransactions((current) => [...current, transaction]);
       setRecurringOccurrences((current) =>
         existingOccurrence

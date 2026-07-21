@@ -1,3 +1,4 @@
+import { currencyDecimals } from "@/lib/currency";
 import type {
   Budget,
   CoverExpense,
@@ -16,8 +17,10 @@ export type BudgetPeriodSummary = {
   spent: number;
 };
 
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+function roundMoney(value: number, decimals = 2) {
+  const factor = 10 ** decimals;
+
+  return Math.round((value + Number.EPSILON) * factor) / factor;
 }
 
 function toDateKey(date: Date) {
@@ -126,8 +129,9 @@ export function computeBudgetPeriod(input: {
 
     return sum + (coverShare ?? transaction.amount);
   }, 0);
-  const roundedSpent = roundMoney(Math.max(spent, 0));
-  const limit = roundMoney(input.budget.monthlyLimit);
+  const decimals = currencyDecimals(input.budget.currency);
+  const roundedSpent = roundMoney(Math.max(spent, 0), decimals);
+  const limit = roundMoney(input.budget.monthlyLimit, decimals);
 
   return {
     daysElapsed,
@@ -135,8 +139,10 @@ export function computeBudgetPeriod(input: {
     limit,
     monthEnd: endKey,
     monthStart: startKey,
-    percentUsed: limit > 0 ? Math.min(roundMoney((roundedSpent / limit) * 100), 999) : 0,
-    remaining: roundMoney(limit - roundedSpent),
+    // percentUsed is a ratio, not currency; keep 2 decimals regardless.
+    percentUsed:
+      limit > 0 ? Math.min(roundMoney((roundedSpent / limit) * 100, 2), 999) : 0,
+    remaining: roundMoney(limit - roundedSpent, decimals),
     spent: roundedSpent,
   };
 }

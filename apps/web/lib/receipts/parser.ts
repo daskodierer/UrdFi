@@ -1,3 +1,4 @@
+import { parseMoneyValue } from "@/lib/currency";
 import { createId } from "@/lib/id";
 import { computeReceiptSplit } from "@/lib/receipts/split-math";
 import type {
@@ -14,14 +15,15 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function asNumber(value: unknown, fallback = 0) {
-  const parsed =
-    typeof value === "number"
-      ? value
-      : typeof value === "string"
-        ? Number(value.replace(/,/g, ""))
-        : Number.NaN;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : fallback;
+  }
 
-  return Number.isFinite(parsed) ? parsed : fallback;
+  if (typeof value === "string") {
+    return parseMoneyValue(value) ?? fallback;
+  }
+
+  return fallback;
 }
 
 function asString(value: unknown) {

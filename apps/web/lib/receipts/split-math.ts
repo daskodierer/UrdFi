@@ -1,3 +1,4 @@
+import { currencyDecimals } from "@/lib/currency";
 import type {
   ReceiptItem,
   ReceiptScanResult,
@@ -64,9 +65,14 @@ function allocateProportionally(
   return result;
 }
 
-function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
+function splitItem(
+  item: ReceiptItem,
+  warnings: ReceiptWarning[],
+  decimals: number,
+) {
   const lineTotal = roundMoney(
     Math.max(item.grossLineTotal - positive(item.lineDiscount), 0),
+    decimals,
   );
   const fixedAssignments = item.assignments.filter(
     (assignment) => assignment.mode === "fixed",
@@ -103,7 +109,7 @@ function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
     });
   }
 
-  const remaining = roundMoney(Math.max(lineTotal - fixedTotal, 0));
+  const remaining = roundMoney(Math.max(lineTotal - fixedTotal, 0), decimals);
   const weightTotal = weightedAssignments.reduce((sum, assignment) => {
     if (assignment.mode === "equal") {
       return sum + 1;
@@ -126,6 +132,7 @@ function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
       key: `${assignment.personName}-${index}`,
       weight: assignment.mode === "equal" ? 1 : assignment.value,
     })),
+    decimals,
   );
 
   let weightedIndex = 0;
@@ -134,7 +141,7 @@ function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
       if (assignment.mode === "fixed") {
         return {
           ...assignment,
-          finalShare: roundMoney(positive(assignment.value)),
+          finalShare: roundMoney(positive(assignment.value), decimals),
         };
       }
 
@@ -145,7 +152,7 @@ function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
 
       return {
         ...assignment,
-        finalShare: roundMoney(allocation ?? 0),
+        finalShare: roundMoney(allocation ?? 0, decimals),
       };
     },
   );
@@ -161,11 +168,15 @@ function splitItem(item: ReceiptItem, warnings: ReceiptWarning[]) {
 
 export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult {
   const warnings: ReceiptWarning[] = [];
-  const splitItems = input.items.map((item) => splitItem(item, warnings));
-  const subtotal = roundMoney(
-    input.subtotal ??
-      splitItems.reduce((sum, item) => sum + item.lineTotal, 0),
+  const decimals = currencyDecimals(input.currency);
+  const splitItems = input.items.map((item) =>
+    splitItem(item, warnings, decimals),
   );
+  const itemsSubtotal = roundMoney(
+    splitItems.reduce((sum, item) => sum + item.lineTotal, 0),
+    decimals,
+  );
+  const subtotal = roundMoney(input.subtotal ?? itemsSubtotal, decimals);
   const memberBaseTotals = new Map<string, number>();
 
   for (const { item } of splitItems) {
@@ -175,6 +186,7 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
         roundMoney(
           (memberBaseTotals.get(assignment.personName) ?? 0) +
             assignment.finalShare,
+          decimals,
         ),
       );
     }
@@ -189,8 +201,12 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
   const discount = positive(input.globalDiscount);
   const fees =
     positive(input.tax) + positive(input.serviceCharge) + positive(input.fees);
-  const discountAllocations = allocateProportionally(discount, memberWeights);
-  const feeAllocations = allocateProportionally(fees, memberWeights);
+  const discountAllocations = allocateProportionally(
+    discount,
+    memberWeights,
+    decimals,
+  );
+  const feeAllocations = allocateProportionally(fees, memberWeights, decimals);
   const memberTotals = Array.from(memberBaseTotals.entries())
     .map(([personName, baseTotal]) => ({
       personName,
@@ -198,24 +214,40 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
         baseTotal -
           (discountAllocations.get(personName) ?? 0) +
           (feeAllocations.get(personName) ?? 0),
+        decimals,
       ),
     }))
     .sort((a, b) => a.personName.localeCompare(b.personName));
-  const totalPaid = roundMoney(subtotal - discount + fees);
+  const totalPaid = roundMoney(subtotal - discount + fees, decimals);
   const memberTotalSum = roundMoney(
     memberTotals.reduce((sum, member) => sum + member.totalDue, 0),
+    decimals,
   );
 
   if (memberTotals.length > 0 && memberTotalSum !== totalPaid) {
-    const delta = roundMoney(totalPaid - memberTotalSum);
-    memberTotals[0] = {
-      ...memberTotals[0],
-      totalDue: roundMoney(memberTotals[0].totalDue + delta),
-    };
-    warnings.push({
-      code: "rounding-adjustment",
-      message: "Adjusted one member total to match the rounded paid total.",
-    });
+    const delta = roundMoney(totalPaid - memberTotalSum, decimals);
+    // Distinguish penny-level rounding residue (safe to absorb onto one member)
+    // from a real subtotal/item mismatch (missed or mis-scanned items, or a
+    // manual subtotal override). The residue is bounded by a few minor units;
+    // anything larger would silently overcharge member[0], so surface it.
+    const unit = 1 / 10 ** decimals;
+    const roundingTolerance = (memberTotals.length + 1) * unit;
+
+    if (Math.abs(delta) > roundingTolerance) {
+      warnings.push({
+        code: "totals-mismatch",
+        message: `Member totals (${memberTotalSum}) don't match the paid total (${totalPaid}); check the subtotal and item lines.`,
+      });
+    } else {
+      memberTotals[0] = {
+        ...memberTotals[0],
+        totalDue: roundMoney(memberTotals[0].totalDue + delta, decimals),
+      };
+      warnings.push({
+        code: "rounding-adjustment",
+        message: "Adjusted one member total to match the rounded paid total.",
+      });
+    }
   }
 
   return {

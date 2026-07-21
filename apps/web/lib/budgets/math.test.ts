@@ -87,6 +87,26 @@ describe("computeBudgetPeriod", () => {
     expect(result.spent).toBe(30);
   });
 
+  test("rounds 0-decimal currencies to whole units", () => {
+    const result = computeBudgetPeriod({
+      budget: budget({ currency: "IDR", monthlyLimit: 100_000 }),
+      month: new Date("2026-06-01"),
+      today: new Date("2026-06-02"),
+      transactions: [
+        transaction({
+          amount: 33_333.33,
+          currency: "IDR",
+          date: "2026-06-01",
+          id: "txn-1",
+        }),
+      ],
+    });
+
+    expect(result.spent).toBe(33_333);
+    expect(result.limit).toBe(100_000);
+    expect(result.remaining).toBe(66_667);
+  });
+
   test("can count only my Cover share", () => {
     const coverExpenses: CoverExpense[] = [
       {

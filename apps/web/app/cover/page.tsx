@@ -150,6 +150,7 @@ export default function CoverPage() {
     (participant) => includeMe || !participant.isMe,
   );
   const computedSplit = computeCoverSplit({
+    currency: selectedTransaction?.currency ?? "USD",
     mode: splitMode,
     participants: activeParticipantDrafts.map((participant) => ({
       isMe: participant.isMe,

@@ -103,6 +103,66 @@ describe("transaction CSV", () => {
     });
   });
 
+  test("reads locale-formatted and accounting amounts", () => {
+    const parsed = parseCsv(
+      'Date,Title,Amount\n2026-06-03,Lunch,"12,50"\n2026-06-04,Refund,"(50.00)"',
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source],
+    });
+
+    expect(result.errors.length).toBe(0);
+    expect(result.inputs[0].amount).toBe(12.5);
+    expect(result.inputs[1].amount).toBe(-50);
+  });
+
+  test("rejects non-ISO or impossible dates", () => {
+    const parsed = parseCsv(
+      "Date,Title,Amount\n07/20/2026,Lunch,12.50\n2026-13-40,Dinner,10.00",
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source],
+    });
+
+    expect(result.inputs.length).toBe(0);
+    expect(result.errors).toEqual([
+      'Row 2: date "07/20/2026" must be a valid YYYY-MM-DD date.',
+      'Row 3: date "2026-13-40" must be a valid YYYY-MM-DD date.',
+    ]);
+  });
+
+  test("refuses a cross-currency transfer without a received amount", () => {
+    const idrSource: Source = {
+      ...source,
+      currency: "IDR",
+      id: "src_2",
+      name: "Rupiah",
+    };
+    const parsed = parseCsv(
+      "Date,Title,Amount,Source,Destination source,Type\n2026-06-03,Move,100,Wallet,Rupiah,transfer",
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source, idrSource],
+    });
+
+    expect(result.inputs.length).toBe(0);
+    expect(result.errors[0]).toBe(
+      'Row 2: cross-currency transfer to "Rupiah" needs a converted received amount; import it manually.',
+    );
+  });
+
   test("reports missing source names", () => {
     const parsed = parseCsv(
       "Date,Title,Amount,Source\n2026-06-03,Lunch,12.50,Missing",

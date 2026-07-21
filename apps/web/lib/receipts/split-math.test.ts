@@ -121,5 +121,55 @@ describe("computeReceiptSplit", () => {
     expect(result.warnings?.[0]?.code).toBe("unassigned-item");
     expect(result.memberTotals).toEqual([]);
   });
+
+  test("splits 0-decimal currencies into whole units", () => {
+    const result = computeReceiptSplit({
+      currency: "IDR",
+      items: [
+        item({
+          grossLineTotal: 100_000,
+          assignments: [
+            { finalShare: 0, mode: "equal", personName: "Alice", value: 1 },
+            { finalShare: 0, mode: "equal", personName: "Ben", value: 1 },
+            { finalShare: 0, mode: "equal", personName: "Me", value: 1 },
+          ],
+        }),
+      ],
+    });
+
+    expect(result.memberTotals).toEqual([
+      { personName: "Alice", totalDue: 33_334 },
+      { personName: "Ben", totalDue: 33_333 },
+      { personName: "Me", totalDue: 33_333 },
+    ]);
+    expect(result.totalPaid).toBe(100_000);
+  });
+
+  test("flags a subtotal/item mismatch instead of overcharging member[0]", () => {
+    const result = computeReceiptSplit({
+      currency: "USD",
+      // Subtotal overrides the item sum (30) by a non-rounding margin.
+      subtotal: 50,
+      items: [
+        item({
+          grossLineTotal: 30,
+          assignments: [
+            { finalShare: 0, mode: "fixed", personName: "Alice", value: 15 },
+            { finalShare: 0, mode: "fixed", personName: "Me", value: 15 },
+          ],
+        }),
+      ],
+    });
+
+    // Member totals stay item-derived; the gap is surfaced, not absorbed.
+    expect(result.memberTotals).toEqual([
+      { personName: "Alice", totalDue: 15 },
+      { personName: "Me", totalDue: 15 },
+    ]);
+    expect(result.totalPaid).toBe(50);
+    expect(
+      result.warnings?.some((warning) => warning.code === "totals-mismatch"),
+    ).toBe(true);
+  });
 });
 
