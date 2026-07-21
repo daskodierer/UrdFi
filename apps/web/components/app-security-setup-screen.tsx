@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseStrengthHint } from "@/components/passphrase-strength-hint";
 import {
   APP_LOCK_MIN_PASSPHRASE_LENGTH,
   DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES,
@@ -80,6 +81,7 @@ export function AppSecuritySetupScreen() {
                   type="password"
                   value={passphrase}
                 />
+                <PassphraseStrengthHint passphrase={passphrase} />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="required-lock-confirm">Confirm</Label>

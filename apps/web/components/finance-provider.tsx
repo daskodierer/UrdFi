@@ -11,7 +11,10 @@ import {
 } from "react";
 
 import { hexToHslTriplet } from "@/lib/colors";
-import { writeAutoBackupFile } from "@/lib/finance/auto-backup";
+import {
+  serializeAutoBackup,
+  writeAutoBackupFile,
+} from "@/lib/finance/auto-backup";
 import { normalizeRuleText } from "@/lib/finance/auto-categorize";
 import {
   DEFAULT_SETTINGS,
@@ -29,6 +32,7 @@ import {
   deleteSourceRecord,
   deleteTransactionRecord,
   clearAllData,
+  encryptBackupWithActiveKey,
   FINANCE_SCHEMA_VERSION,
   loadFinanceSettings,
   loadFinanceSnapshot,
@@ -406,6 +410,30 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     settings.appLock?.idleTimeoutMinutes,
   ]);
 
+  useEffect(() => {
+    if (!settings.appLock?.enabled || !isAppUnlocked) {
+      return;
+    }
+
+    // A backgrounded PWA/TWA has its timers throttled/frozen, so the idle
+    // timeout above can't relock the app that reopens from recents hours later.
+    // Lock the moment the app is hidden (and on pagehide, when it may be killed)
+    // so decrypted balances never survive backgrounding.
+    const lockIfHidden = () => {
+      if (document.visibilityState === "hidden") {
+        lockApp();
+      }
+    };
+
+    document.addEventListener("visibilitychange", lockIfHidden);
+    window.addEventListener("pagehide", lockApp);
+
+    return () => {
+      document.removeEventListener("visibilitychange", lockIfHidden);
+      window.removeEventListener("pagehide", lockApp);
+    };
+  }, [isAppUnlocked, lockApp, settings.appLock?.enabled]);
+
   const updateSettings = useCallback(
     async (partial: Partial<FinanceSettings>) => {
       // Optimistically apply the delta for a snappy UI, then persist only that
@@ -478,9 +506,26 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         return { error: "Choose a backup folder.", ok: false };
       }
 
+      const format = settings.autoBackup.format ?? "plain";
+      const appLock = settings.appLock;
+
+      if (format === "encrypted" && !appLock) {
+        return {
+          error: "Set up the app lock to write encrypted backups.",
+          ok: false,
+        };
+      }
+
       try {
-        await writeAutoBackupFile({
+        const contents = await serializeAutoBackup({
           backup: await exportBackup(),
+          encrypt: (backup) =>
+            encryptBackupWithActiveKey({ backup, kdf: appLock!.kdf }),
+          format,
+        });
+
+        await writeAutoBackupFile({
+          contents,
           directory,
           requestPermission: options?.requestPermission,
         });
@@ -497,7 +542,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         return { error: message, ok: false };
       }
     },
-    [exportBackup, isAppLocked, settings.autoBackup?.enabled],
+    [exportBackup, isAppLocked, settings.appLock, settings.autoBackup],
   );
 
   useEffect(() => {

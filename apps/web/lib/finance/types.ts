@@ -47,6 +47,9 @@ export interface AppLockSettings {
 
 export interface AutoBackupSettings {
   enabled: boolean;
+  // Absent on setups made before encrypted auto-backup existed; treated as
+  // "plain" so those keep working until the folder is re-chosen.
+  format?: "plain" | "encrypted";
   folderName: string;
   updatedAt: string;
 }

@@ -1,8 +1,14 @@
+import type { UrdfiBackup } from "@/lib/finance/backup";
 import {
   DEFAULT_SETTINGS,
   createStarterCategories,
 } from "@/lib/finance/defaults";
+import {
+  createEncryptedBackupWithKey,
+  type UrdfiEncryptedBackup,
+} from "@/lib/finance/encrypted-backup";
 import type {
+  AppLockSettings,
   Budget,
   Category,
   CategoryRule,
@@ -712,6 +718,25 @@ export async function saveReceiptExpense(input: {
       record: participant,
     })),
   ]);
+}
+
+// Encrypts a backup with the active session key so unattended auto-backup can
+// write an encrypted file without a passphrase. The caller passes the app-lock
+// kdf so the file is restorable with the user's app-lock passphrase (the active
+// key was derived from exactly that passphrase + kdf).
+export async function encryptBackupWithActiveKey(input: {
+  backup: UrdfiBackup;
+  kdf: AppLockSettings["kdf"];
+}): Promise<UrdfiEncryptedBackup> {
+  if (!activeKey) {
+    throw new Error("Cannot create an encrypted backup while UrdFi is locked.");
+  }
+
+  return createEncryptedBackupWithKey({
+    backup: input.backup,
+    key: activeKey,
+    kdf: input.kdf,
+  });
 }
 
 // The receipt archive is not part of the lightweight snapshot loaded on every

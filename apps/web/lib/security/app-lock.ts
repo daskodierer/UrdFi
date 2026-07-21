@@ -10,8 +10,48 @@ const SALT_BYTES = 16;
 // OWASP 2023+ floor for PBKDF2-SHA256. Existing locks keep the iteration count
 // stored in their own kdf metadata, so raising this only affects new setups.
 export const APP_LOCK_KDF_ITERATIONS = 600000;
-export const APP_LOCK_MIN_PASSPHRASE_LENGTH = 4;
+// A short passphrase plus the known-plaintext keyCheck in the cleartext settings
+// store makes the master key offline-brute-forceable, so the floor is 8. Only
+// new setups are gated (unlock never re-checks length), so existing shorter
+// passphrases keep working.
+export const APP_LOCK_MIN_PASSPHRASE_LENGTH = 8;
 export const DEFAULT_APP_LOCK_IDLE_TIMEOUT_MINUTES = 10;
+
+export type PassphraseStrength = {
+  label: "Too short" | "Weak" | "Fair" | "Strong";
+  meetsMinimum: boolean;
+  score: 0 | 1 | 2 | 3;
+};
+
+// A lightweight, dependency-free strength hint for the setup UIs. Not a security
+// control (the length floor is), just guidance so users pick something better
+// than the minimum.
+export function assessPassphraseStrength(
+  passphrase: string,
+): PassphraseStrength {
+  const value = normalizePassphrase(passphrase);
+
+  if (value.length < APP_LOCK_MIN_PASSPHRASE_LENGTH) {
+    return { label: "Too short", meetsMinimum: false, score: 0 };
+  }
+
+  let variety = 0;
+
+  if (/[a-z]/.test(value)) variety += 1;
+  if (/[A-Z]/.test(value)) variety += 1;
+  if (/\d/.test(value)) variety += 1;
+  if (/[^a-zA-Z0-9]/.test(value)) variety += 1;
+
+  if (variety >= 3 && value.length >= 12) {
+    return { label: "Strong", meetsMinimum: true, score: 3 };
+  }
+
+  if (variety >= 2 && value.length >= 10) {
+    return { label: "Fair", meetsMinimum: true, score: 2 };
+  }
+
+  return { label: "Weak", meetsMinimum: true, score: 1 };
+}
 
 export type CiphertextPayload = {
   ciphertext: string;

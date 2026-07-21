@@ -113,7 +113,9 @@ export async function fetchFxRate(
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const response = await fetchImpl(
-    `${FRANKFURTER_API_BASE}/v2/rate/${baseCurrency}/${quoteCurrency}`,
+    `${FRANKFURTER_API_BASE}/v2/rate/${encodeURIComponent(
+      baseCurrency,
+    )}/${encodeURIComponent(quoteCurrency)}`,
   );
 
   if (!response.ok) {

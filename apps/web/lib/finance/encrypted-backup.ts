@@ -63,6 +63,31 @@ export function serializeEncryptedBackup(backup: UrdfiEncryptedBackup) {
   return JSON.stringify(backup, null, 2);
 }
 
+// Encrypts a backup with an already-derived key, stamping the kdf that produced
+// it so the file can be decrypted by re-deriving from the matching passphrase.
+// The auto-backup path passes the active app-lock key + app-lock kdf, making the
+// file restorable with the user's existing app-lock passphrase (no separate
+// backup passphrase is available unattended).
+export async function createEncryptedBackupWithKey(input: {
+  backup: UrdfiBackup;
+  key: CryptoKey;
+  kdf: AppLockSettings["kdf"];
+}): Promise<UrdfiEncryptedBackup> {
+  const payload = await encryptText(serializeBackup(input.backup), input.key);
+
+  return {
+    app: ENCRYPTED_BACKUP_APP,
+    encryption: {
+      algorithm: "AES-GCM",
+      dataFormat: ENCRYPTED_BACKUP_FORMAT,
+      kdf: input.kdf,
+      payload,
+    },
+    exportedAt: input.backup.exportedAt,
+    schemaVersion: input.backup.schemaVersion,
+  };
+}
+
 export async function createEncryptedBackup(input: {
   backup: UrdfiBackup;
   passphrase: string;
@@ -70,19 +95,8 @@ export async function createEncryptedBackup(input: {
   const passphrase = normalizePassphrase(input.passphrase);
   const kdf = createBackupKdf();
   const key = await deriveAppLockKey(passphrase, kdf);
-  const payload = await encryptText(serializeBackup(input.backup), key);
 
-  return {
-    app: ENCRYPTED_BACKUP_APP,
-    encryption: {
-      algorithm: "AES-GCM",
-      dataFormat: ENCRYPTED_BACKUP_FORMAT,
-      kdf,
-      payload,
-    },
-    exportedAt: input.backup.exportedAt,
-    schemaVersion: input.backup.schemaVersion,
-  };
+  return createEncryptedBackupWithKey({ backup: input.backup, key, kdf });
 }
 
 export type ParseEncryptedBackupResult =

@@ -1,6 +1,26 @@
 import { serializeBackup, type UrdfiBackup } from "@/lib/finance/backup";
+import {
+  serializeEncryptedBackup,
+  type UrdfiEncryptedBackup,
+} from "@/lib/finance/encrypted-backup";
 
 export const AUTO_BACKUP_FILE_NAME = "urdfi-auto-backup-latest.json";
+
+export type AutoBackupFormat = "plain" | "encrypted";
+
+// Produces the auto-backup file contents. Encryption is injected (the active-key
+// encryptor lives in the IndexedDB layer) so this stays free of that dependency.
+export async function serializeAutoBackup(input: {
+  backup: UrdfiBackup;
+  format: AutoBackupFormat;
+  encrypt: (backup: UrdfiBackup) => Promise<UrdfiEncryptedBackup>;
+}): Promise<string> {
+  if (input.format === "encrypted") {
+    return serializeEncryptedBackup(await input.encrypt(input.backup));
+  }
+
+  return serializeBackup(input.backup);
+}
 
 type DirectoryPickerWindow = Window & {
   showDirectoryPicker?: (options?: {
@@ -61,7 +81,7 @@ async function ensureWritePermission(
 }
 
 export async function writeAutoBackupFile(input: {
-  backup: UrdfiBackup;
+  contents: string;
   directory: FileSystemDirectoryHandle;
   requestPermission?: boolean;
 }) {
@@ -75,7 +95,7 @@ export async function writeAutoBackupFile(input: {
   });
   const writable = await fileHandle.createWritable();
 
-  await writable.write(serializeBackup(input.backup));
+  await writable.write(input.contents);
   await writable.close();
 
   return AUTO_BACKUP_FILE_NAME;

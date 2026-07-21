@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ClipboardPaste, ReceiptText, ScanText, Save } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { useFinance } from "@/components/finance-provider";
@@ -69,6 +69,7 @@ export default function OcrToolPage() {
   const activeSources = sources.filter((source) => !source.archived);
   const activeCategories = categories.filter((category) => !category.archived);
 
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeAvailable, setIframeAvailable] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [result, setResult] = useState<ReceiptScanResult | null>(null);
@@ -119,11 +120,16 @@ export default function OcrToolPage() {
     setStatus(message);
   }
 
-  // Receive results from the iframe per the plan's postMessage contract. Only
-  // same-origin, versioned, shape-valid messages are accepted.
+  // Receive results from the iframe per the plan's postMessage contract. The
+  // frame is sandboxed without allow-same-origin, so it can neither script this
+  // window nor touch IndexedDB, and it posts from an opaque ("null") origin.
+  // Identify it by window reference instead: only accept messages whose source
+  // is our own iframe, then require a versioned, shape-valid payload.
   useEffect(() => {
     function onMessage(event: MessageEvent) {
-      if (event.origin !== window.location.origin) {
+      const frame = iframeRef.current;
+
+      if (!frame || event.source !== frame.contentWindow) {
         return;
       }
 
@@ -222,7 +228,8 @@ export default function OcrToolPage() {
               <iframe
                 allow="clipboard-read; clipboard-write"
                 className="h-[560px] w-full rounded-md border"
-                sandbox="allow-scripts allow-same-origin allow-forms"
+                ref={iframeRef}
+                sandbox="allow-scripts allow-forms"
                 src={OCR_IFRAME_SRC}
                 title="Fallback receipt OCR"
               />

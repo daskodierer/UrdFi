@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { useFinance } from "@/components/finance-provider";
+import { PassphraseStrengthHint } from "@/components/passphrase-strength-hint";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -42,7 +43,9 @@ import {
   AUTO_BACKUP_FILE_NAME,
   isAutoBackupSupported,
   pickAutoBackupDirectory,
+  serializeAutoBackup,
   writeAutoBackupFile,
+  type AutoBackupFormat,
 } from "@/lib/finance/auto-backup";
 import { parseBackup, serializeBackup } from "@/lib/finance/backup";
 import {
@@ -63,6 +66,7 @@ import {
 import type { FinanceSettings, ThemeMode } from "@/lib/finance/types";
 import {
   clearAutoBackupDirectory,
+  encryptBackupWithActiveKey,
   saveAutoBackupDirectory,
 } from "@/lib/finance/indexed-db";
 import {
@@ -384,6 +388,7 @@ function AppLockControls() {
                 type="password"
                 value={passphrase}
               />
+              <PassphraseStrengthHint passphrase={passphrase} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="confirm-lock-passphrase">Confirm</Label>
@@ -545,20 +550,31 @@ function DataControls() {
       return;
     }
 
-    if (
-      !window.confirm(
-        `Auto-backup writes plain JSON to ${AUTO_BACKUP_FILE_NAME} in the selected folder. Continue?`,
-      )
-    ) {
+    // New setups default to encrypted (restorable with the app-lock passphrase).
+    // Fall back to plain only if there is no app lock to derive a key from.
+    const appLock = settings.appLock;
+    const format: AutoBackupFormat = appLock ? "encrypted" : "plain";
+    const warning =
+      format === "encrypted"
+        ? `Auto-backup writes an encrypted ${AUTO_BACKUP_FILE_NAME} (restore with your app-lock passphrase) to the selected folder. Continue?`
+        : `Auto-backup writes plain JSON to ${AUTO_BACKUP_FILE_NAME} in the selected folder. Continue?`;
+
+    if (!window.confirm(warning)) {
       return;
     }
 
     try {
       const directory = await pickAutoBackupDirectory();
       const timestamp = new Date().toISOString();
+      const contents = await serializeAutoBackup({
+        backup: await exportBackup(),
+        encrypt: (backup) =>
+          encryptBackupWithActiveKey({ backup, kdf: appLock!.kdf }),
+        format,
+      });
 
       await writeAutoBackupFile({
-        backup: await exportBackup(),
+        contents,
         directory,
         requestPermission: true,
       });
@@ -567,6 +583,7 @@ function DataControls() {
         autoBackup: {
           enabled: true,
           folderName: directory.name,
+          format,
           updatedAt: timestamp,
         },
       });
@@ -872,7 +889,11 @@ function DataControls() {
             <Label>Folder auto-backup</Label>
             <p className="mt-1 text-xs text-muted-foreground">
               {settings.autoBackup?.enabled
-                ? `Writing ${AUTO_BACKUP_FILE_NAME} to ${settings.autoBackup.folderName}`
+                ? `Writing ${
+                    settings.autoBackup.format === "encrypted"
+                      ? "encrypted"
+                      : "plain"
+                  } ${AUTO_BACKUP_FILE_NAME} to ${settings.autoBackup.folderName}`
                 : "Off for this browser"}
             </p>
           </div>

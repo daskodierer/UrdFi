@@ -6,6 +6,7 @@ import { FormEvent, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseStrengthHint } from "@/components/passphrase-strength-hint";
 import { Select } from "@/components/ui/select";
 import { CURRENCY_OPTIONS, parseAmount } from "@/lib/currency";
 import {
@@ -195,6 +196,7 @@ export function FirstRunWizard() {
                 type="password"
                 value={passphrase}
               />
+              <PassphraseStrengthHint passphrase={passphrase} />
             </div>
 
             <div className="space-y-2">

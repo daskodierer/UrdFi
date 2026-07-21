@@ -1,3 +1,17 @@
+# Security headers for every route. A static export can't emit Next headers() or
+# per-request CSP nonces, so script-src/style-src keep 'unsafe-inline' (the
+# inline hydration bootstrap has no nonce). The high-value locks are
+# frame-ancestors (clickjacking), connect-src (egress limited to the FX + Gemini
+# hosts), object-src, and base-uri. Validate on a preview deploy; add hosts here
+# if a custom OCR app at /ocr needs them.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.frankfurter.dev https://generativelanguage.googleapis.com; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: geolocation=(), microphone=(), payment=()
+  Cross-Origin-Opener-Policy: same-origin
+
 /sw.js
   Cache-Control: no-cache
 
