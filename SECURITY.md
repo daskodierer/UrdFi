@@ -38,3 +38,14 @@ Security-sensitive areas:
 
 UrdFi should not add hidden telemetry, accounts, remote persistence, bundled API
 keys, or cloud sync without explicit maintainer review.
+
+## Deployment Headers
+
+The static export cannot emit `headers()` or per-request CSP nonces, so the
+Content-Security-Policy and framing/clickjacking headers are served at the edge
+via `apps/web/public/_headers` (Cloudflare Pages). The policy limits `connect-src`
+to the FX and Gemini hosts, blocks framing (`frame-ancestors 'none'`), and locks
+`object-src`/`base-uri`. `script-src`/`style-src` keep `'unsafe-inline'` because
+the inline hydration bootstrap is un-nonced in a static export. Validate the
+policy on a preview deploy after any change, and add hosts to `connect-src` if a
+custom OCR app at `/ocr` needs to reach an external service.
