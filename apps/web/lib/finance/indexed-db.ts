@@ -9,6 +9,7 @@ import {
 } from "@/lib/finance/encrypted-backup";
 import type {
   AppLockSettings,
+  AutoBackupSettings,
   Budget,
   Category,
   CategoryRule,
@@ -77,6 +78,18 @@ type StoredSettingsValue = FinanceSettings & {
   receiptOcrApiKeyCipher?: CiphertextPayload;
 };
 
+// A settings delta. `appLock` and `autoBackup` accept a partial too: callers
+// rebuild those nested objects from an in-memory copy that can predate another
+// tab's write, so they are merged field-by-field against the stored record
+// instead of replacing it. An explicit `null` still clears the whole object.
+export type FinanceSettingsPatch = Omit<
+  Partial<FinanceSettings>,
+  "appLock" | "autoBackup"
+> & {
+  appLock?: Partial<AppLockSettings> | null;
+  autoBackup?: Partial<AutoBackupSettings> | null;
+};
+
 // Stores whose records are encrypted at rest when an app-lock key is active.
 // `settings` is excluded (it carries the lock-bootstrap kdf/keyCheck and benign
 // UI prefs that must stay readable while locked — only its API key is
@@ -106,28 +119,79 @@ export function setRecordEncryptionKey(key: CryptoKey | null) {
   activeKey = key;
 }
 
+type PreparedSettingsPatch = {
+  apiKeyCipher?: CiphertextPayload;
+  apiKeyProvided: boolean;
+  fields: FinanceSettingsPatch;
+};
+
 // At-rest settings transform. The record itself stays plaintext, but the Gemini
 // API key — the one secret in settings — is encrypted as a field when a key is
-// active, then blanked from the plaintext field.
-async function toStoredSettingsValue(
-  settings: FinanceSettings,
-): Promise<StoredSettingsValue> {
-  if (activeKey && settings.receiptOcrApiKey) {
-    return {
-      ...settings,
-      receiptOcrApiKey: "",
-      receiptOcrApiKeyCipher: await encryptText(
-        settings.receiptOcrApiKey,
-        activeKey,
-      ),
-    };
+// active, then blanked from the plaintext field. Sealing it happens here,
+// before any transaction opens, because crypto.subtle is async and would
+// auto-close an open IDB transaction mid-flight.
+async function prepareSettingsPatch(
+  partial: FinanceSettingsPatch,
+): Promise<PreparedSettingsPatch> {
+  const apiKeyProvided = "receiptOcrApiKey" in partial;
+  let apiKeyCipher: CiphertextPayload | undefined;
+
+  if (apiKeyProvided && partial.receiptOcrApiKey) {
+    if (!activeKey) {
+      throw new Error("Cannot store the OCR API key while UrdFi is locked.");
+    }
+
+    apiKeyCipher = await encryptText(partial.receiptOcrApiKey, activeKey);
   }
 
-  if (settings.receiptOcrApiKey) {
-    throw new Error("Cannot store the OCR API key while UrdFi is locked.");
+  const fields: FinanceSettingsPatch = { ...partial };
+  delete fields.receiptOcrApiKey;
+
+  // A key set to undefined means "not provided". Writing it through would
+  // shadow the stored value *and* the DEFAULT_SETTINGS fallback applied on
+  // read, so drop those keys instead.
+  for (const key of Object.keys(fields) as (keyof FinanceSettingsPatch)[]) {
+    if (fields[key] === undefined) {
+      delete fields[key];
+    }
   }
 
-  return { ...settings, receiptOcrApiKeyCipher: undefined };
+  return { apiKeyCipher, apiKeyProvided, fields };
+}
+
+function mergeNestedSetting<T extends object>(
+  base: T | null | undefined,
+  patch: Partial<T> | null | undefined,
+): T | null {
+  if (patch === undefined) {
+    return base ?? null;
+  }
+
+  if (patch === null) {
+    return null;
+  }
+
+  // The caller may have sent only the fields it changed; the rest come from the
+  // stored object. Complete by construction for every caller that creates one.
+  return { ...(base ?? {}), ...patch } as T;
+}
+
+function mergeStoredSettings(
+  base: StoredSettingsValue,
+  patch: PreparedSettingsPatch,
+): StoredSettingsValue {
+  return {
+    ...base,
+    ...patch.fields,
+    appLock: mergeNestedSetting(base.appLock, patch.fields.appLock),
+    autoBackup: mergeNestedSetting(base.autoBackup, patch.fields.autoBackup),
+    // Keep the API key out of the plaintext record; carry the (possibly
+    // updated, otherwise preserved) cipher instead.
+    receiptOcrApiKey: "",
+    receiptOcrApiKeyCipher: patch.apiKeyProvided
+      ? patch.apiKeyCipher
+      : base.receiptOcrApiKeyCipher,
+  };
 }
 
 async function fromStoredSettingsValue(
@@ -409,32 +473,51 @@ async function remove(storeName: StoreName, id: string) {
   }
 }
 
-// Deletes records across one or more stores in a single transaction, so a
-// cascade (e.g. a transaction plus its receipt scan and images) either fully
-// applies or fully rolls back. Deletes don't touch ciphertext, so no key needed.
-export async function deleteRecordsAtomic(
-  operations: readonly { id: string; store: StoreName }[],
-) {
-  if (!isBrowser() || operations.length === 0) {
+// Deletes records and rewrites others across one or more stores in a single
+// transaction, so a cascade (e.g. a category plus the rows whose reference to it
+// has to be cleared) either fully applies or fully rolls back. Rewrites are
+// encrypted before the transaction opens; deletes never touch ciphertext.
+export async function applyRecordChangesAtomic(input: {
+  deletes?: readonly { id: string; store: StoreName }[];
+  puts?: readonly StorePutOperation[];
+}) {
+  const deletes = input.deletes ?? [];
+  const puts = input.puts ?? [];
+
+  if (!isBrowser() || (deletes.length === 0 && puts.length === 0)) {
     return;
   }
 
+  const encryptedPuts = await encryptPutOperations(puts);
   const stores = Array.from(
-    new Set(operations.map((operation) => operation.store)),
+    new Set([...deletes, ...encryptedPuts].map((operation) => operation.store)),
   );
   const db = await openDatabase();
 
   try {
     const tx = db.transaction(stores, "readwrite");
 
-    for (const operation of operations) {
+    for (const operation of deletes) {
       tx.objectStore(operation.store).delete(operation.id);
+    }
+
+    for (const operation of encryptedPuts) {
+      tx.objectStore(operation.store).put(operation.record);
     }
 
     await transactionDone(tx);
   } finally {
     db.close();
   }
+}
+
+// Deletes records across one or more stores in a single transaction, so a
+// cascade (e.g. a transaction plus its receipt scan and images) either fully
+// applies or fully rolls back. Deletes don't touch ciphertext, so no key needed.
+export async function deleteRecordsAtomic(
+  operations: readonly { id: string; store: StoreName }[],
+) {
+  await applyRecordChangesAtomic({ deletes: operations });
 }
 
 async function readSettings() {
@@ -534,32 +617,25 @@ export async function loadFinanceSnapshot(): Promise<FinanceSnapshot> {
 // a concurrent tab writing *other* fields (e.g. the app-lock salt/keyCheck) is
 // never clobbered by a stale full-record overwrite. Only the keys present in
 // `partial` change; every other field is preserved from the freshly-read
-// record. This is the sole write path for settings — there is deliberately no
-// "overwrite the whole record from an in-memory snapshot" primitive.
+// record, and `appLock`/`autoBackup` merge one level deeper still. There is
+// deliberately no "overwrite the whole record from an in-memory snapshot"
+// primitive — replaceAllData writes settings through this same merge.
 export async function patchSettings(
-  partial: Partial<FinanceSettings>,
+  partial: FinanceSettingsPatch,
 ): Promise<FinanceSettings> {
   if (!isBrowser()) {
-    return { ...DEFAULT_SETTINGS, ...partial };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...partial,
+      appLock: mergeNestedSetting(DEFAULT_SETTINGS.appLock, partial.appLock),
+      autoBackup: mergeNestedSetting(
+        DEFAULT_SETTINGS.autoBackup,
+        partial.autoBackup,
+      ),
+    };
   }
 
-  // The Gemini API key is field-encrypted; encrypt it before opening the
-  // transaction because crypto.subtle is async and would auto-close an open
-  // IDB transaction mid-flight.
-  const apiKeyProvided = "receiptOcrApiKey" in partial;
-  let apiKeyCipher: CiphertextPayload | undefined;
-
-  if (apiKeyProvided && partial.receiptOcrApiKey) {
-    if (!activeKey) {
-      throw new Error("Cannot store the OCR API key while UrdFi is locked.");
-    }
-
-    apiKeyCipher = await encryptText(partial.receiptOcrApiKey, activeKey);
-  }
-
-  const fieldPartial: Partial<FinanceSettings> = { ...partial };
-  delete fieldPartial.receiptOcrApiKey;
-
+  const patch = await prepareSettingsPatch(partial);
   const db = await openDatabase();
 
   try {
@@ -569,16 +645,7 @@ export async function patchSettings(
       { key: string; value: StoredSettingsValue } | undefined
     >(store.get(SETTINGS_KEY));
     const base: StoredSettingsValue = { ...DEFAULT_SETTINGS, ...record?.value };
-    const merged: StoredSettingsValue = {
-      ...base,
-      ...fieldPartial,
-      // Keep the API key out of the plaintext record; carry the (possibly
-      // updated, otherwise preserved) cipher instead.
-      receiptOcrApiKey: "",
-      receiptOcrApiKeyCipher: apiKeyProvided
-        ? apiKeyCipher
-        : base.receiptOcrApiKeyCipher,
-    };
+    const merged = mergeStoredSettings(base, patch);
 
     store.put({ key: SETTINGS_KEY, value: merged } satisfies SettingsRecord);
     await transactionDone(tx);
@@ -884,32 +951,57 @@ export async function clearAllData() {
   }
 }
 
-// Atomically replaces all persisted data with a snapshot (used by backup
-// import and re-encryption). Every record is encrypted (when a key is active)
-// BEFORE the transaction opens, then the stores are cleared and rewritten in a
-// single transaction so a failure rolls back rather than leaving a half-written
-// DB. Includes the receipt archive so a JSON round-trip is lossless.
-export async function replaceAllData(snapshot: FinanceSnapshot) {
+export type ReplaceAllDataInput = Omit<FinanceSnapshot, "settings"> & {
+  // Settings are patched, not replaced: pass only the fields this write means
+  // to change.
+  settings: FinanceSettingsPatch;
+};
+
+// Atomically replaces all persisted data with a snapshot (used by backup import
+// and first-run/app-lock setup). Every record is encrypted (when a key is
+// active) BEFORE the transaction opens, then the stores are cleared and
+// rewritten in a single transaction so a failure rolls back rather than leaving
+// a half-written DB. Includes the receipt archive so a JSON round-trip is
+// lossless.
+//
+// Settings are the exception: they are read-modify-written inside the same
+// transaction like patchSettings does, so a concurrent tab's app-lock or
+// auto-backup write is not clobbered by the caller's in-memory snapshot.
+// Returns the merged settings so the caller can adopt what actually landed.
+export async function replaceAllData(
+  input: ReplaceAllDataInput,
+): Promise<FinanceSettings> {
   if (!isBrowser()) {
-    return;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...input.settings,
+      appLock: mergeNestedSetting(
+        DEFAULT_SETTINGS.appLock,
+        input.settings.appLock,
+      ),
+      autoBackup: mergeNestedSetting(
+        DEFAULT_SETTINGS.autoBackup,
+        input.settings.autoBackup,
+      ),
+    };
   }
 
-  const settingsValue = await toStoredSettingsValue(snapshot.settings);
+  const patch = await prepareSettingsPatch(input.settings);
   const storeRecords: Array<[StoreName, readonly unknown[]]> = [
-    ["sources", snapshot.sources],
-    ["categories", snapshot.categories],
-    ["transactions", snapshot.transactions],
-    ["categoryRules", snapshot.categoryRules],
-    ["people", snapshot.people],
-    ["coverExpenses", snapshot.coverExpenses],
-    ["coverParticipants", snapshot.coverParticipants],
-    ["coverSettlements", snapshot.coverSettlements],
-    ["budgets", snapshot.budgets],
-    ["fxRates", snapshot.fxRates],
-    ["recurringRules", snapshot.recurringRules],
-    ["recurringOccurrences", snapshot.recurringOccurrences],
-    ["receiptScans", snapshot.receiptScans ?? []],
-    ["receiptImages", snapshot.receiptImages ?? []],
+    ["sources", input.sources],
+    ["categories", input.categories],
+    ["transactions", input.transactions],
+    ["categoryRules", input.categoryRules],
+    ["people", input.people],
+    ["coverExpenses", input.coverExpenses],
+    ["coverParticipants", input.coverParticipants],
+    ["coverSettlements", input.coverSettlements],
+    ["budgets", input.budgets],
+    ["fxRates", input.fxRates],
+    ["recurringRules", input.recurringRules],
+    ["recurringOccurrences", input.recurringOccurrences],
+    ["receiptScans", input.receiptScans ?? []],
+    ["receiptImages", input.receiptImages ?? []],
   ];
   const writes = await Promise.all(
     storeRecords.map(
@@ -925,14 +1017,25 @@ export async function replaceAllData(snapshot: FinanceSnapshot) {
 
   try {
     const tx = db.transaction(SNAPSHOT_STORES, "readwrite");
+    const settingsStore = tx.objectStore("settings");
+    // Read before the clear below, and inside this transaction, so the merge
+    // sees whatever another tab wrote up to this point.
+    const settingsRecord = await requestToPromise<
+      { key: string; value: StoredSettingsValue } | undefined
+    >(settingsStore.get(SETTINGS_KEY));
+    const base: StoredSettingsValue = {
+      ...DEFAULT_SETTINGS,
+      ...settingsRecord?.value,
+    };
+    const merged = mergeStoredSettings(base, patch);
 
     for (const store of SNAPSHOT_STORES) {
       tx.objectStore(store).clear();
     }
 
-    tx.objectStore("settings").put({
+    settingsStore.put({
       key: SETTINGS_KEY,
-      value: settingsValue,
+      value: merged,
     } satisfies SettingsRecord);
 
     for (const [store, records] of writes) {
@@ -944,6 +1047,8 @@ export async function replaceAllData(snapshot: FinanceSnapshot) {
     }
 
     await transactionDone(tx);
+
+    return fromStoredSettingsValue(merged);
   } finally {
     db.close();
   }

@@ -22,13 +22,11 @@ import {
   createStarterCategories,
 } from "@/lib/finance/defaults";
 import {
+  applyRecordChangesAtomic,
   deleteBudgetRecord,
-  deleteCategoryRecord,
-  deletePersonRecord,
   deleteRecordsAtomic,
   deleteRecurringOccurrenceRecord,
   deleteRecurringRuleRecord,
-  deleteSourceRecord,
   clearAllData,
   encryptBackupWithActiveKey,
   findReceiptImageIds,
@@ -54,6 +52,7 @@ import {
   patchSettings,
   saveSource,
   saveTransaction,
+  type FinanceSettingsPatch,
 } from "@/lib/finance/indexed-db";
 import { createBackup, type UrdfiBackup } from "@/lib/finance/backup";
 import type {
@@ -89,6 +88,7 @@ import {
   createTransactionFromReceipt,
 } from "@/lib/receipts/create-transaction";
 import type { ReceiptImage, ReceiptScanResult } from "@/lib/receipts/schema";
+import { setSourceRulesArchived } from "@/lib/recurring/engine";
 import {
   APP_LOCK_MIN_PASSPHRASE_LENGTH,
   createWebAuthnUnlockSettings,
@@ -155,7 +155,9 @@ type FinanceContextValue = {
   deleteCoverExpense: (id: string) => Promise<void>;
   deletePerson: (id: string) => Promise<void>;
   deleteRecurringRule: (id: string) => Promise<void>;
-  deleteSource: (id: string) => Promise<void>;
+  // Resolves `{ archived: true }` when the source still has ledger history and
+  // was archived instead of deleted.
+  deleteSource: (id: string) => Promise<{ archived: boolean }>;
   deleteTransaction: (id: string) => Promise<void>;
   error: string | null;
   exportBackup: () => Promise<UrdfiBackup>;
@@ -224,6 +226,12 @@ type FinanceContextValue = {
 };
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
+
+// How long the page may stay hidden before it counts as backgrounded rather
+// than "a picker is in front of it". One minute matches the shortest idle
+// timeout the app offers, so hidden time is never treated more leniently than
+// idle time.
+const BACKGROUND_LOCK_GRACE_MS = 60_000;
 
 function applyTheme(settings: FinanceSettings) {
   const root = document.documentElement;
@@ -416,19 +424,55 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
     // A backgrounded PWA/TWA has its timers throttled/frozen, so the idle
     // timeout above can't relock the app that reopens from recents hours later.
-    // Lock the moment the app is hidden (and on pagehide, when it may be killed)
-    // so decrypted balances never survive backgrounding.
-    const lockIfHidden = () => {
-      if (document.visibilityState === "hidden") {
-        lockApp();
+    // Hiding alone is not enough to lock on, though: in the Android TWA the
+    // system file chooser, a camera capture intent and showDirectoryPicker()
+    // all hide the page, and locking there unmounts the picker's input and
+    // silently drops the result. Give the page a grace window to come back —
+    // lock when it expires while still hidden, or on return if it already
+    // elapsed while timers were frozen. pagehide still locks immediately,
+    // since the page may be discarded from there.
+    let hiddenAt: number | null = null;
+    let timeoutId: number | undefined;
+
+    const cancelPendingLock = () => {
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+        timeoutId = undefined;
       }
     };
 
-    document.addEventListener("visibilitychange", lockIfHidden);
+    const onVisibilityChange = () => {
+      cancelPendingLock();
+
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        timeoutId = window.setTimeout(lockApp, BACKGROUND_LOCK_GRACE_MS);
+
+        return;
+      }
+
+      if (
+        hiddenAt !== null &&
+        Date.now() - hiddenAt >= BACKGROUND_LOCK_GRACE_MS
+      ) {
+        lockApp();
+      }
+
+      hiddenAt = null;
+    };
+
+    // Re-arm if this effect (re-)ran while the page was already hidden; there
+    // will be no further visibilitychange until it comes back.
+    if (document.visibilityState === "hidden") {
+      onVisibilityChange();
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", lockApp);
 
     return () => {
-      document.removeEventListener("visibilitychange", lockIfHidden);
+      cancelPendingLock();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", lockApp);
     };
   }, [isAppUnlocked, lockApp, settings.appLock?.enabled]);
@@ -579,18 +623,20 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       }
 
       // Replace all data, but keep device-local credentials and lock settings.
+      // They are dropped from the patch rather than re-sent from this tab's
+      // React state: replaceAllData preserves whatever is on disk, so a
+      // credential another tab registered meanwhile survives the import.
       // refresh() re-hydrates state from the rewritten store. The transaction is
       // atomic, so a failure rolls back rather than leaving a half-written DB.
+      const importedSettings: FinanceSettingsPatch = {
+        ...backup.data.settings,
+      };
+      delete importedSettings.appLock;
+      delete importedSettings.autoBackup;
+      delete importedSettings.receiptOcrApiKey;
+
       try {
-        await replaceAllData({
-          ...backup.data,
-          settings: {
-            ...backup.data.settings,
-            appLock: settings.appLock,
-            autoBackup: settings.autoBackup,
-            receiptOcrApiKey: settings.receiptOcrApiKey,
-          },
-        });
+        await replaceAllData({ ...backup.data, settings: importedSettings });
         await refresh();
       } catch (error) {
         return {
@@ -604,7 +650,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
       return { ok: true };
     },
-    [refresh, settings.appLock, settings.autoBackup, settings.receiptOcrApiKey],
+    [refresh],
   );
 
   const wipeAll = useCallback(async () => {
@@ -635,23 +681,19 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           passphrase,
         });
         const key = await deriveAppLockKey(passphrase, appLock.kdf);
-        const nextSettings: FinanceSettings = {
-          ...settings,
-          appLock,
-        };
         const archive = await loadReceiptArchive();
         const snapshot = await loadFinanceSnapshot();
 
         // Rewrite existing plaintext data directly into encrypted stores under
-        // the new key. This avoids a transient plaintext settings/API-key write.
+        // the new key. This avoids a transient plaintext settings/API-key write;
+        // the API key is re-sent so it is sealed under the new key rather than
+        // left in the clear.
         setRecordEncryptionKey(key);
-        await replaceAllData({
+
+        const nextSettings = await replaceAllData({
           ...snapshot,
           ...archive,
-          settings: {
-            ...snapshot.settings,
-            ...nextSettings,
-          },
+          settings: { appLock, receiptOcrApiKey: settings.receiptOcrApiKey },
         });
 
         setSettings(nextSettings);
@@ -756,20 +798,17 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           now,
           passphrase,
         });
-        const nextSettings: FinanceSettings = {
-          ...settings,
-          appLock: {
-            ...settings.appLock,
-            updatedAt: now,
-            webAuthn,
-          },
-        };
 
         setRecordEncryptionKey(key);
-        setSettings(nextSettings);
         setIsAppUnlocked(true);
         setAppLockError(null);
-        await patchSettings({ appLock: nextSettings.appLock });
+
+        // Patch only the two app-lock fields this changes, and adopt what the
+        // merge actually stored — sending the whole appLock from React state
+        // would undo anything another tab wrote to it.
+        setSettings(
+          await patchSettings({ appLock: { updatedAt: now, webAuthn } }),
+        );
 
         return { ok: true };
       } catch (error) {
@@ -790,18 +829,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const nextSettings: FinanceSettings = {
-      ...settings,
-      appLock: {
-        ...settings.appLock,
-        updatedAt: nowIso(),
-        webAuthn: null,
-      },
-    };
-
-    setSettings(nextSettings);
-    await patchSettings({ appLock: nextSettings.appLock });
-  }, [settings]);
+    setSettings(
+      await patchSettings({
+        appLock: { updatedAt: nowIso(), webAuthn: null },
+      }),
+    );
+  }, [settings.appLock?.enabled]);
 
   const updateAppLockIdleTimeout = useCallback(
     async (minutes: number) => {
@@ -809,20 +842,16 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const now = nowIso();
-      const nextSettings: FinanceSettings = {
-        ...settings,
-        appLock: {
-          ...settings.appLock,
-          idleTimeoutMinutes: normalizeIdleTimeoutMinutes(minutes),
-          updatedAt: now,
-        },
-      };
-
-      setSettings(nextSettings);
-      await patchSettings({ appLock: nextSettings.appLock });
+      setSettings(
+        await patchSettings({
+          appLock: {
+            idleTimeoutMinutes: normalizeIdleTimeoutMinutes(minutes),
+            updatedAt: nowIso(),
+          },
+        }),
+      );
     },
-    [settings],
+    [settings.appLock?.enabled],
   );
 
   const addSource = useCallback(async (input: SourceInput) => {
@@ -846,24 +875,161 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const timestamp = nowIso();
       const next: Source = {
         ...existing,
         ...input,
-        updatedAt: nowIso(),
+        updatedAt: timestamp,
       };
+      // Archiving or restoring a source carries its recurring rules with it (the
+      // sources page Archive/Restore button and the form's Archived checkbox both
+      // land here). Written in one transaction so the two can't disagree.
+      const changedRules: RecurringRule[] =
+        next.archived === existing.archived
+          ? []
+          : setSourceRulesArchived({
+              archived: next.archived,
+              rules: recurringRules,
+              sourceId: id,
+              timestamp,
+            });
+      const rulesById = new Map(changedRules.map((rule) => [rule.id, rule]));
 
       setSources((current) =>
         current.map((source) => (source.id === id ? next : source)),
       );
-      await saveSource(next);
+
+      if (changedRules.length > 0) {
+        setRecurringRules((current) =>
+          current.map((rule) => rulesById.get(rule.id) ?? rule),
+        );
+      }
+
+      await applyRecordChangesAtomic({
+        puts: [
+          { record: next, store: "sources" },
+          ...changedRules.map((record) => ({
+            record,
+            store: "recurringRules" as const,
+          })),
+        ],
+      });
     },
-    [sources],
+    [recurringRules, sources],
   );
 
-  const deleteSource = useCallback(async (id: string) => {
-    setSources((current) => current.filter((source) => source.id !== id));
-    await deleteSourceRecord(id);
-  }, []);
+  const deleteSource = useCallback(
+    async (id: string) => {
+      // transaction.sourceId is required, so a source that still carries ledger
+      // history cannot be removed without destroying money records — and
+      // dropping only the source silently breaks balances while total-scope
+      // reports keep counting the rows. Archive it instead (the sources page
+      // already renders archived sources with a Restore action) and hard-delete
+      // only a source nothing books against.
+      const isReferenced =
+        transactions.some(
+          (transaction) =>
+            transaction.sourceId === id ||
+            transaction.destinationSourceId === id,
+        ) || coverSettlements.some((settlement) => settlement.sourceId === id);
+
+      if (isReferenced) {
+        const existing = sources.find((source) => source.id === id);
+
+        if (existing && !existing.archived) {
+          const timestamp = nowIso();
+          const next: Source = {
+            ...existing,
+            archived: true,
+            updatedAt: timestamp,
+          };
+          // Same cascade updateSource applies: the rules that book into this
+          // source are parked with it instead of staying live in Upcoming.
+          const changedRules = setSourceRulesArchived({
+            archived: true,
+            rules: recurringRules,
+            sourceId: id,
+            timestamp,
+          });
+          const rulesById = new Map(
+            changedRules.map((rule) => [rule.id, rule]),
+          );
+
+          setSources((current) =>
+            current.map((source) => (source.id === id ? next : source)),
+          );
+
+          if (changedRules.length > 0) {
+            setRecurringRules((current) =>
+              current.map((rule) => rulesById.get(rule.id) ?? rule),
+            );
+          }
+
+          await applyRecordChangesAtomic({
+            puts: [
+              { record: next, store: "sources" },
+              ...changedRules.map((record) => ({
+                record,
+                store: "recurringRules" as const,
+              })),
+            ],
+          });
+        }
+
+        return { archived: true };
+      }
+
+      // Nothing books against it, so the records that cannot exist without it
+      // go too: a recurring rule would keep creating transactions in a dead
+      // source, and a source-scoped budget would silently read zero forever.
+      const staleRules = recurringRules.filter((rule) => rule.sourceId === id);
+      const staleRuleIds = new Set(staleRules.map((rule) => rule.id));
+      const staleOccurrences = recurringOccurrences.filter((record) =>
+        staleRuleIds.has(record.ruleId),
+      );
+      const staleBudgets = budgets.filter(
+        (budget) => budget.scope === "source" && budget.sourceId === id,
+      );
+      const staleBudgetIds = new Set(staleBudgets.map((budget) => budget.id));
+
+      setSources((current) => current.filter((source) => source.id !== id));
+      setRecurringRules((current) =>
+        current.filter((rule) => !staleRuleIds.has(rule.id)),
+      );
+      setRecurringOccurrences((current) =>
+        current.filter((record) => !staleRuleIds.has(record.ruleId)),
+      );
+      setBudgets((current) =>
+        current.filter((budget) => !staleBudgetIds.has(budget.id)),
+      );
+
+      await deleteRecordsAtomic([
+        { id, store: "sources" },
+        ...staleRules.map((rule) => ({
+          id: rule.id,
+          store: "recurringRules" as const,
+        })),
+        ...staleOccurrences.map((record) => ({
+          id: record.id,
+          store: "recurringOccurrences" as const,
+        })),
+        ...staleBudgets.map((budget) => ({
+          id: budget.id,
+          store: "budgets" as const,
+        })),
+      ]);
+
+      return { archived: false };
+    },
+    [
+      budgets,
+      coverSettlements,
+      recurringOccurrences,
+      recurringRules,
+      sources,
+      transactions,
+    ],
+  );
 
   const addCategory = useCallback(async (input: CategoryInput) => {
     const timestamp = nowIso();
@@ -900,12 +1066,85 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [categories],
   );
 
-  const deleteCategory = useCallback(async (id: string) => {
-    setCategories((current) =>
-      current.filter((category) => category.id !== id),
-    );
-    await deleteCategoryRecord(id);
-  }, []);
+  const deleteCategory = useCallback(
+    async (id: string) => {
+      // A rule that assigns this category exists only to point at it, so it
+      // goes with the category — otherwise the auto-categorizer keeps stamping
+      // the dead id onto new transactions. The optional categoryId on existing
+      // transactions and recurring rules is cleared for the same reason: a
+      // dangling id renders blank in reports and exports as a raw cat_… in CSV.
+      const timestamp = nowIso();
+      const staleRules = categoryRules.filter((rule) => rule.categoryId === id);
+      const staleRuleIds = new Set(staleRules.map((rule) => rule.id));
+      const changedTransactions = transactions
+        .filter(
+          (transaction) =>
+            transaction.categoryId === id ||
+            (transaction.learnedRuleId !== undefined &&
+              staleRuleIds.has(transaction.learnedRuleId)),
+        )
+        .map((transaction) => ({
+          ...transaction,
+          categoryId:
+            transaction.categoryId === id ? undefined : transaction.categoryId,
+          learnedRuleId:
+            transaction.learnedRuleId !== undefined &&
+            staleRuleIds.has(transaction.learnedRuleId)
+              ? undefined
+              : transaction.learnedRuleId,
+          updatedAt: timestamp,
+        }));
+      const changedRecurringRules = recurringRules
+        .filter((rule) => rule.categoryId === id)
+        .map((rule) => ({
+          ...rule,
+          categoryId: undefined,
+          updatedAt: timestamp,
+        }));
+      const transactionsById = new Map(
+        changedTransactions.map((transaction) => [transaction.id, transaction]),
+      );
+      const recurringRulesById = new Map(
+        changedRecurringRules.map((rule) => [rule.id, rule]),
+      );
+
+      setCategories((current) =>
+        current.filter((category) => category.id !== id),
+      );
+      setCategoryRules((current) =>
+        current.filter((rule) => !staleRuleIds.has(rule.id)),
+      );
+      setTransactions((current) =>
+        current.map(
+          (transaction) => transactionsById.get(transaction.id) ?? transaction,
+        ),
+      );
+      setRecurringRules((current) =>
+        current.map((rule) => recurringRulesById.get(rule.id) ?? rule),
+      );
+
+      await applyRecordChangesAtomic({
+        deletes: [
+          { id, store: "categories" },
+          ...staleRules.map((rule) => ({
+            id: rule.id,
+            store: "categoryRules" as const,
+          })),
+        ],
+        puts: [
+          ...changedTransactions.map((record) => ({
+            record,
+            store: "transactions" as const,
+          })),
+          ...changedRecurringRules.map((record) => ({
+            record,
+            store: "recurringRules" as const,
+          })),
+        ],
+      });
+    },
+    [categoryRules, recurringRules, transactions],
+  );
 
   const addBudget = useCallback(async (input: BudgetInput) => {
     const timestamp = nowIso();
@@ -1106,10 +1345,61 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     [people],
   );
 
-  const deletePerson = useCallback(async (id: string) => {
-    setPeople((current) => current.filter((person) => person.id !== id));
-    await deletePersonRecord(id);
-  }, []);
+  const deletePerson = useCallback(
+    async (id: string) => {
+      // Cover rows carry a denormalized personName, so clearing the dead
+      // personId is the whole cascade: the split and its settlements stay
+      // readable, they just stop pointing at a person who no longer exists.
+      const timestamp = nowIso();
+      const changedParticipants = coverParticipants
+        .filter((participant) => participant.personId === id)
+        .map((participant) => ({
+          ...participant,
+          personId: undefined,
+          updatedAt: timestamp,
+        }));
+      const changedSettlements = coverSettlements
+        .filter((settlement) => settlement.personId === id)
+        .map((settlement) => ({
+          ...settlement,
+          personId: undefined,
+          updatedAt: timestamp,
+        }));
+      const participantsById = new Map(
+        changedParticipants.map((participant) => [participant.id, participant]),
+      );
+      const settlementsById = new Map(
+        changedSettlements.map((settlement) => [settlement.id, settlement]),
+      );
+
+      setPeople((current) => current.filter((person) => person.id !== id));
+      setCoverParticipants((current) =>
+        current.map(
+          (participant) => participantsById.get(participant.id) ?? participant,
+        ),
+      );
+      setCoverSettlements((current) =>
+        current.map(
+          (settlement) => settlementsById.get(settlement.id) ?? settlement,
+        ),
+      );
+
+      await applyRecordChangesAtomic({
+        deletes: [{ id, store: "people" }],
+        puts: [
+          ...changedParticipants.map((record) => ({
+            record,
+            store: "coverParticipants" as const,
+          })),
+          ...changedSettlements.map((record) => ({
+            record,
+            store: "coverSettlements" as const,
+          })),
+        ],
+      });
+    },
+    [coverParticipants, coverSettlements],
+  );
 
   const learnCategoryRule = useCallback(
     async (title: string, categoryId: string) => {
@@ -1223,9 +1513,20 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         (transaction) => transaction.id === id,
       );
       const receiptScanId = existing?.receiptScanId;
+      // A recurring occurrence booked by this transaction goes back to
+      // scheduled, which is exactly the absence of a record: leaving it "paid"
+      // with a dead transactionId hides it from Upcoming and trips the
+      // idempotency guard in markRecurringOccurrencePaid, so the occurrence
+      // could never be re-booked.
+      const bookedOccurrences = recurringOccurrences.filter(
+        (record) => record.transactionId === id,
+      );
 
       setTransactions((current) =>
         current.filter((transaction) => transaction.id !== id),
+      );
+      setRecurringOccurrences((current) =>
+        current.filter((record) => record.transactionId !== id),
       );
 
       const imageIds = receiptScanId
@@ -1241,9 +1542,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           id: imageId,
           store: "receiptImages" as const,
         })),
+        ...bookedOccurrences.map((record) => ({
+          id: record.id,
+          store: "recurringOccurrences" as const,
+        })),
       ]);
     },
-    [transactions],
+    [recurringOccurrences, transactions],
   );
 
   const bulkDeleteTransactions = useCallback(
@@ -1253,9 +1558,18 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         .filter((transaction) => selected.has(transaction.id))
         .map((transaction) => transaction.receiptScanId)
         .filter((value): value is string => Boolean(value));
+      // Same reasoning as deleteTransaction: the occurrences these rows booked
+      // revert to scheduled instead of dangling at "paid".
+      const isBookedByDeleted = (record: RecurringOccurrenceRecord) =>
+        record.transactionId !== undefined &&
+        selected.has(record.transactionId);
+      const bookedOccurrences = recurringOccurrences.filter(isBookedByDeleted);
 
       setTransactions((current) =>
         current.filter((transaction) => !selected.has(transaction.id)),
+      );
+      setRecurringOccurrences((current) =>
+        current.filter((record) => !isBookedByDeleted(record)),
       );
 
       const imageIds = await findReceiptImageIds(receiptScanIds);
@@ -1270,9 +1584,13 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           id: imageId,
           store: "receiptImages" as const,
         })),
+        ...bookedOccurrences.map((record) => ({
+          id: record.id,
+          store: "recurringOccurrences" as const,
+        })),
       ]);
     },
-    [transactions],
+    [recurringOccurrences, transactions],
   );
 
   const bulkUpdateTransactions = useCallback(
@@ -1433,6 +1751,12 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           photos: input.photos,
           receiptScanId: scanId,
           scan: input.scan,
+          // Enforce "a transaction is denominated in its source's currency" on
+          // every receipt path, not just the scan page's own guard: /tools/ocr
+          // saves through here too and has no pre-submit check of its own.
+          sourceCurrency: sources.find(
+            (source) => source.id === input.sourceId,
+          )?.currency,
           sourceId: input.sourceId,
         }),
         createdAt: timestamp,
@@ -1499,7 +1823,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
 
       return { cover, transaction };
     },
-    [people],
+    [people, sources],
   );
 
   const addCoverExpense = useCallback(async (input: CoverExpenseInput) => {
@@ -1670,12 +1994,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           passphrase,
         });
         const key = await deriveAppLockKey(passphrase, appLock.kdf);
-        const nextSettings: FinanceSettings = {
-          ...settings,
-          appLock,
-          firstRunComplete: true,
-          primaryCurrency: input.primaryCurrency,
-        };
+        let nextSettings: FinanceSettings;
 
         setRecordEncryptionKey(key);
 
@@ -1683,7 +2002,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
           // One atomic, fully-encrypted write of the starter data. If it throws,
           // the transaction rolls back (no salt persisted) and we drop the key
           // below so no later save can encrypt under an unpersisted salt.
-          await replaceAllData({
+          nextSettings = await replaceAllData({
             budgets: [],
             categories: seeded,
             categoryRules: [],
@@ -1694,7 +2013,11 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
             people: [],
             recurringOccurrences: [],
             recurringRules: [],
-            settings: nextSettings,
+            settings: {
+              appLock,
+              firstRunComplete: true,
+              primaryCurrency: input.primaryCurrency,
+            },
             sources: [source],
             transactions: [],
           });
@@ -1720,7 +2043,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         };
       }
     },
-    [categories, settings],
+    [categories],
   );
 
   const value = useMemo<FinanceContextValue>(

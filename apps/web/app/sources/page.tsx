@@ -95,6 +95,7 @@ export default function SourcesPage() {
     deleteSource,
   } = useFinance();
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
   const [form, setForm] = useState<SourceFormState>(() =>
     createEmptyForm(settings.primaryCurrency),
   );
@@ -122,6 +123,20 @@ export default function SourcesPage() {
   function resetForm() {
     setEditingId(null);
     setForm(createEmptyForm(settings.primaryCurrency));
+  }
+
+  // deleteSource refuses to destroy a source that still has transactions,
+  // recurring rules or budgets pointing at it — it archives the source instead
+  // so no row is left dangling. Say which of the two happened, otherwise the
+  // Delete button looks broken when the card merely gains an "Archived" badge.
+  async function onDeleteSource(id: string, name: string) {
+    const { archived } = await deleteSource(id);
+
+    setStatus(
+      archived
+        ? `"${name}" still has records pointing at it, so it was archived instead of deleted.`
+        : `Deleted "${name}".`,
+    );
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -312,6 +327,10 @@ export default function SourcesPage() {
           <Badge>{sources.length}</Badge>
         </div>
 
+        {status ? (
+          <p className="mb-4 text-sm text-muted-foreground">{status}</p>
+        ) : null}
+
         <div className="grid gap-4 md:grid-cols-2">
           {sortedSources.map((source) => {
             const balance = computeSourceBalance(source, transactions);
@@ -388,7 +407,7 @@ export default function SourcesPage() {
                       {source.archived ? "Restore" : "Archive"}
                     </Button>
                     <Button
-                      onClick={() => deleteSource(source.id)}
+                      onClick={() => void onDeleteSource(source.id, source.name)}
                       size="sm"
                       type="button"
                       variant="ghost"
