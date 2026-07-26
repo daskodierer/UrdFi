@@ -47,4 +47,22 @@ describe("normalizeModelReceiptOutput", () => {
       { personName: "Me", totalDue: 6 },
     ]);
   });
+
+  test("treats a null subtotal as not printed, not as zero", () => {
+    const result = normalizeModelReceiptOutput({
+      currency: "USD",
+      items: [
+        {
+          assignments: [{ mode: "equal", personName: "Me", value: 1 }],
+          grossLineTotal: 100,
+          name: "Dinner",
+        },
+      ],
+      subtotal: null,
+      tax: 10,
+    });
+
+    expect(result.subtotal).toBe(undefined);
+    expect(result.totalPaid).toBe(110);
+  });
 });

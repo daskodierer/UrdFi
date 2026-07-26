@@ -1,5 +1,6 @@
 import { parseCurrencyAmount } from "@/lib/currency";
 import type { ReceiptScanResult } from "@/lib/receipts/schema";
+import { computeItemsSubtotal } from "@/lib/receipts/split-math";
 
 // Re-exported for existing importers; the implementation now lives in the
 // shared money parser (@/lib/currency).
@@ -89,11 +90,22 @@ export function formatShareDetailsText(scan: ReceiptScanResult) {
   // Each section is built without sentinel empties, then sections are joined
   // with a blank line. Optional header lines are conditionally spread in rather
   // than emitted as "" and filtered out, so real separators survive.
+  // `scan.subtotal` is now undefined whenever the receipt printed no subtotal —
+  // the split deliberately stops materializing the derived value so item edits
+  // keep recomputing. The export still shows a number, derived from the item
+  // lines, so transaction notes and shared text do not silently lose the line.
+  // With no items there is nothing to derive from, so the line stays omitted
+  // rather than printing a meaningless 0.
+  const subtotal =
+    scan.subtotal ??
+    (scan.items.length > 0
+      ? computeItemsSubtotal(scan.items, scan.currency)
+      : undefined);
   const header = [
     scan.merchant ?? "Receipt",
     ...(scan.date ? [`Date: ${scan.date}`] : []),
     `Currency: ${scan.currency}`,
-    ...(scan.subtotal === undefined ? [] : [`Subtotal: ${scan.subtotal}`]),
+    ...(subtotal === undefined ? [] : [`Subtotal: ${subtotal}`]),
     ...(scan.globalDiscount === undefined
       ? []
       : [`Discount: -${scan.globalDiscount}`]),

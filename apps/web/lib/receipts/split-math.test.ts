@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { computeReceiptSplit } from "./split-math";
-import type { ReceiptItem } from "./schema";
+import {
+  computeItemsSubtotal,
+  computeReceiptSplit,
+  relabelReceiptCurrency,
+} from "./split-math";
+import type { ReceiptItem, ReceiptScanResult } from "./schema";
 
 function item(input: Partial<ReceiptItem>): ReceiptItem {
   return {
@@ -167,9 +171,167 @@ describe("computeReceiptSplit", () => {
       { personName: "Me", totalDue: 15 },
     ]);
     expect(result.totalPaid).toBe(50);
+    expect(result.subtotal).toBe(50);
     expect(
       result.warnings?.some((warning) => warning.code === "totals-mismatch"),
     ).toBe(true);
   });
+
+  test("leaves a derived subtotal undefined so item edits still recompute", () => {
+    const assignments = [
+      { finalShare: 0, mode: "equal" as const, personName: "Alice", value: 1 },
+    ];
+    const first = computeReceiptSplit({
+      currency: "USD",
+      items: [
+        item({ assignments, grossLineTotal: 60, id: "item-1" }),
+        item({ assignments, grossLineTotal: 40, id: "item-2" }),
+      ],
+    });
+
+    expect(first.subtotal).toBe(undefined);
+    expect(first.totalPaid).toBe(100);
+
+    // Deleting a mis-scanned line and re-feeding the result, the way the scan
+    // page does on every item edit, has to follow the items.
+    const second = computeReceiptSplit({
+      currency: "USD",
+      items: first.items.filter((line) => line.id !== "item-2"),
+      subtotal: first.subtotal,
+    });
+
+    expect(second.totalPaid).toBe(60);
+    expect(second.memberTotals).toEqual([
+      { personName: "Alice", totalDue: 60 },
+    ]);
+    expect(second.warnings).toEqual([]);
+  });
+
+  test("computeItemsSubtotal sums line totals net of item discounts", () => {
+    expect(
+      computeItemsSubtotal(
+        [
+          item({ grossLineTotal: 60, id: "item-1", lineDiscount: 10 }),
+          item({ grossLineTotal: 40.5, id: "item-2" }),
+        ],
+        "USD",
+      ),
+    ).toBe(90.5);
+  });
 });
 
+describe("relabelReceiptCurrency", () => {
+  function scan(input: Partial<ReceiptScanResult> = {}): ReceiptScanResult {
+    return {
+      currency: "USD",
+      items: [],
+      memberTotals: [
+        { personName: "Alex", totalDue: 12.5 },
+        { personName: "Sam", totalDue: 9 },
+      ],
+      receipts: [],
+      totalPaid: 21.5,
+      ...input,
+    };
+  }
+
+  test("re-expresses an itemless scan at a 0-decimal currency", () => {
+    const result = relabelReceiptCurrency(scan(), "IDR");
+
+    expect(result.currency).toBe("IDR");
+    expect(result.memberTotals).toEqual([
+      { personName: "Alex", totalDue: 13 },
+      { personName: "Sam", totalDue: 9 },
+    ]);
+    expect(result.totalPaid).toBe(22);
+  });
+
+  test("keeps the member totals of an itemless share-text scan", () => {
+    // The regression: re-running the split on an itemless scan derives member
+    // totals from item assignments there are none of, wiping the whole split.
+    const result = relabelReceiptCurrency(scan(), "IDR");
+
+    expect(result.memberTotals.length).toBe(2);
+    expect(result.totalPaid > 0).toBe(true);
+  });
+
+  test("rounds a printed subtotal and leaves an absent one absent", () => {
+    expect(
+      relabelReceiptCurrency(scan({ subtotal: 21.5 }), "IDR").subtotal,
+    ).toBe(22);
+    expect(relabelReceiptCurrency(scan(), "IDR").subtotal).toBe(undefined);
+  });
+
+  test("re-splits an item-backed scan at the new precision", () => {
+    const source = computeReceiptSplit({
+      currency: "USD",
+      items: [
+        item({
+          grossLineTotal: 25.01,
+          assignments: [
+            { finalShare: 0, mode: "equal", personName: "Alex", value: 1 },
+            { finalShare: 0, mode: "equal", personName: "Sam", value: 1 },
+          ],
+        }),
+      ],
+    });
+    const result = relabelReceiptCurrency(source, "IDR");
+
+    expect(result.currency).toBe("IDR");
+    expect(result.totalPaid).toBe(25);
+    expect(
+      result.memberTotals.every((member) =>
+        Number.isInteger(member.totalDue),
+      ),
+    ).toBe(true);
+    expect(
+      result.memberTotals.reduce((sum, member) => sum + member.totalDue, 0),
+    ).toBe(25);
+  });
+
+  test("preserves rawTextExport through an item-backed relabel", () => {
+    const source = computeReceiptSplit({
+      currency: "USD",
+      items: [
+        item({
+          grossLineTotal: 10,
+          assignments: [
+            { finalShare: 0, mode: "equal", personName: "Alex", value: 1 },
+          ],
+        }),
+      ],
+    });
+    const result = relabelReceiptCurrency(
+      { ...source, rawTextExport: "receipt text" },
+      "IDR",
+    );
+
+    expect(result.rawTextExport).toBe("receipt text");
+  });
+
+  test("falls back to rounding when an item has no assignments array", () => {
+    // coerceScanResult only shape-checks the top level, so an external OCR app
+    // can post items that would throw inside splitItem.
+    const malformed = {
+      ...scan(),
+      items: [{ name: "Coffee" } as unknown as ReceiptItem],
+    };
+
+    // Throwing here would fail the test outright: the OCR page calls this
+    // straight from a click handler with no try/catch.
+    expect(relabelReceiptCurrency(malformed, "IDR").memberTotals).toEqual([
+      { personName: "Alex", totalDue: 13 },
+      { personName: "Sam", totalDue: 9 },
+    ]);
+  });
+
+  test("a same-currency relabel is a no-op on the amounts", () => {
+    const result = relabelReceiptCurrency(scan(), "USD");
+
+    expect(result.memberTotals).toEqual([
+      { personName: "Alex", totalDue: 12.5 },
+      { personName: "Sam", totalDue: 9 },
+    ]);
+    expect(result.totalPaid).toBe(21.5);
+  });
+});

@@ -65,15 +65,30 @@ function allocateProportionally(
   return result;
 }
 
+function itemLineTotal(item: ReceiptItem, decimals: number) {
+  return roundMoney(
+    Math.max(item.grossLineTotal - positive(item.lineDiscount), 0),
+    decimals,
+  );
+}
+
+// The subtotal the current item lines imply. Exported so an editor can show
+// what an empty subtotal falls back to without materializing it into the scan.
+export function computeItemsSubtotal(items: ReceiptItem[], currency: string) {
+  const decimals = currencyDecimals(currency);
+
+  return roundMoney(
+    items.reduce((sum, item) => sum + itemLineTotal(item, decimals), 0),
+    decimals,
+  );
+}
+
 function splitItem(
   item: ReceiptItem,
   warnings: ReceiptWarning[],
   decimals: number,
 ) {
-  const lineTotal = roundMoney(
-    Math.max(item.grossLineTotal - positive(item.lineDiscount), 0),
-    decimals,
-  );
+  const lineTotal = itemLineTotal(item, decimals);
   const fixedAssignments = item.assignments.filter(
     (assignment) => assignment.mode === "fixed",
   );
@@ -176,7 +191,14 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
     splitItems.reduce((sum, item) => sum + item.lineTotal, 0),
     decimals,
   );
-  const subtotal = roundMoney(input.subtotal ?? itemsSubtotal, decimals);
+  // Only a printed subtotal is carried into the result. Materializing the
+  // derived one would make it indistinguishable from a manual override on the
+  // next pass, so adding or deleting an item could never move the total again.
+  const subtotal =
+    input.subtotal === undefined
+      ? undefined
+      : roundMoney(input.subtotal, decimals);
+  const effectiveSubtotal = subtotal ?? itemsSubtotal;
   const memberBaseTotals = new Map<string, number>();
 
   for (const { item } of splitItems) {
@@ -218,7 +240,7 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
       ),
     }))
     .sort((a, b) => a.personName.localeCompare(b.personName));
-  const totalPaid = roundMoney(subtotal - discount + fees, decimals);
+  const totalPaid = roundMoney(effectiveSubtotal - discount + fees, decimals);
   const memberTotalSum = roundMoney(
     memberTotals.reduce((sum, member) => sum + member.totalDue, 0),
     decimals,
@@ -265,6 +287,67 @@ export function computeReceiptSplit(input: ReceiptSplitInput): ReceiptScanResult
     time: input.time,
     totalPaid,
     warnings,
+  };
+}
+
+// Relabels what currency a scan's amounts are read as. Nothing here converts
+// money — the amounts are taken to already be in `currency` — but relabelling
+// changes what they *mean*, so they must be re-expressed at the new currency's
+// precision: 12.50 read as USD but relabelled to IDR would otherwise stay 12.5,
+// which no rupiah amount can be.
+export function relabelReceiptCurrency(
+  scan: ReceiptScanResult,
+  currency: string,
+): ReceiptScanResult {
+  // computeReceiptSplit derives member totals from item assignments, so it can
+  // only be re-run when the scan actually has items. Share-text imports and OCR
+  // payloads carry member totals with no line items, and re-splitting those
+  // would erase the whole split (every member total to 0). Assignments are also
+  // shape-checked here because an external OCR app can post `items` whose
+  // entries have no assignments array, which would throw inside splitItem.
+  const splittable =
+    scan.items.length > 0 &&
+    scan.items.every((item) => Array.isArray(item.assignments));
+
+  if (splittable) {
+    return {
+      ...computeReceiptSplit({
+        currency,
+        date: scan.date,
+        fees: scan.fees,
+        globalDiscount: scan.globalDiscount,
+        items: scan.items,
+        merchant: scan.merchant,
+        receipts: scan.receipts,
+        serviceCharge: scan.serviceCharge,
+        subtotal: scan.subtotal,
+        tax: scan.tax,
+        time: scan.time,
+      }),
+      rawTextExport: scan.rawTextExport,
+    };
+  }
+
+  // Itemless: round the same values the split would have rounded, at the same
+  // precision. Member totals and totalPaid are rounded independently, so a set
+  // like 12.4 + 12.4 against a printed 24.8 can land one minor unit apart — the
+  // gap the Cover already models as `imbalance`. Re-allocating members onto the
+  // rounded total instead would silently rescale their dues whenever the printed
+  // total legitimately differs from the member sum, which is worse.
+  const decimals = currencyDecimals(currency);
+
+  return {
+    ...scan,
+    currency,
+    memberTotals: scan.memberTotals.map((member) => ({
+      ...member,
+      totalDue: roundMoney(member.totalDue, decimals),
+    })),
+    subtotal:
+      scan.subtotal === undefined
+        ? undefined
+        : roundMoney(scan.subtotal, decimals),
+    totalPaid: roundMoney(scan.totalPaid, decimals),
   };
 }
 

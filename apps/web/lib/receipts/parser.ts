@@ -26,6 +26,13 @@ function asNumber(value: unknown, fallback = 0) {
   return fallback;
 }
 
+// The model emits `null` for a field it could not read, which means "not
+// printed" exactly like an omitted key. asNumber would fold it to 0 instead,
+// and a 0 subtotal books the receipt at the tax amount.
+function asOptionalNumber(value: unknown) {
+  return (value ?? undefined) === undefined ? undefined : asNumber(value);
+}
+
 function asString(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
@@ -94,8 +101,7 @@ export function normalizeModelReceiptOutput(input: unknown): ReceiptScanResult {
     merchant,
     receipts,
     serviceCharge: asNumber(record.serviceCharge),
-    subtotal:
-      record.subtotal === undefined ? undefined : asNumber(record.subtotal),
+    subtotal: asOptionalNumber(record.subtotal),
     tax: asNumber(record.tax),
     time: asString(record.time),
   });

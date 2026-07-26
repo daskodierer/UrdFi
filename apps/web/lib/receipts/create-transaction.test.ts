@@ -93,4 +93,34 @@ describe("createTransactionFromReceipt", () => {
     expect(transaction.notes).toBe(rawTextExport);
     expect(transaction.receiptScanId).toBe("scan-1");
   });
+
+  test("books the expense in the source's currency", () => {
+    const transaction = createTransactionFromReceipt({
+      date: "2026-06-10",
+      scan: scanResult(),
+      sourceCurrency: "usd",
+      sourceId: "src-1",
+    });
+
+    expect(transaction.currency).toBe("USD");
+  });
+
+  test("refuses a receipt whose currency is not the source's", () => {
+    let thrown = "";
+
+    try {
+      createTransactionFromReceipt({
+        date: "2026-06-10",
+        scan: { ...scanResult(), currency: "IDR", totalPaid: 250_000 },
+        sourceCurrency: "USD",
+        sourceId: "src-1",
+      });
+    } catch (error) {
+      thrown = error instanceof Error ? error.message : "";
+    }
+
+    expect(thrown).toBe(
+      "Receipt is in IDR, but the selected source holds USD.",
+    );
+  });
 });

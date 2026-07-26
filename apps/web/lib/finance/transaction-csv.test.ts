@@ -163,6 +163,72 @@ describe("transaction CSV", () => {
     );
   });
 
+  test("refuses a row whose currency disagrees with its source", () => {
+    const idrSource: Source = {
+      ...source,
+      currency: "IDR",
+      id: "src_2",
+      name: "Rupiah",
+    };
+    const parsed = parseCsv(
+      "Date,Title,Amount,Currency,Source\n2026-01-05,Dinner,20,USD,Rupiah",
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source, idrSource],
+    });
+
+    expect(result.inputs.length).toBe(0);
+    expect(result.errors[0]).toBe(
+      'Row 2: currency "USD" must match source "Rupiah" (IDR).',
+    );
+  });
+
+  test("checks the currency against the fallback source too", () => {
+    const parsed = parseCsv(
+      "Date,Title,Amount,Currency\n2026-01-05,Dinner,20,EUR",
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      defaultSourceId: "src_1",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source],
+    });
+
+    expect(result.inputs.length).toBe(0);
+    expect(result.errors[0]).toBe(
+      'Row 2: currency "EUR" must match source "Wallet" (USD).',
+    );
+  });
+
+  test("uses the source currency when the row omits one", () => {
+    const idrSource: Source = {
+      ...source,
+      currency: "IDR",
+      id: "src_2",
+      name: "Rupiah",
+    };
+    const parsed = parseCsv(
+      "Date,Title,Amount,Source\n2026-01-05,Dinner,20000,Rupiah",
+    );
+    const result = buildTransactionsFromCsv({
+      categories: [category],
+      defaultCurrency: "USD",
+      mapping: guessTransactionCsvMapping(parsed.headers),
+      rows: parsed.rows,
+      sources: [source, idrSource],
+    });
+
+    expect(result.errors.length).toBe(0);
+    expect(result.inputs[0].currency).toBe("IDR");
+    expect(result.inputs[0].sourceId).toBe("src_2");
+  });
+
   test("reports missing source names", () => {
     const parsed = parseCsv(
       "Date,Title,Amount,Source\n2026-06-03,Lunch,12.50,Missing",

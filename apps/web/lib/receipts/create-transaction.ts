@@ -4,6 +4,7 @@ import type {
   TransactionInput,
   TransactionPhoto,
 } from "@/lib/finance/types";
+import { normalizeCurrency } from "@/lib/fx/rates";
 import type { ReceiptScanResult } from "@/lib/receipts/schema";
 import { formatShareDetailsText } from "@/lib/receipts/share-text";
 
@@ -21,13 +22,32 @@ export function createTransactionFromReceipt(input: {
   photos?: TransactionPhoto[];
   receiptScanId?: string;
   scan: ReceiptScanResult;
+  sourceCurrency?: string;
   sourceId: string;
   tags?: string[];
 }): TransactionInput {
+  // A transaction is denominated in its source's currency — the manual entry
+  // form forces `source.currency` for the same reason. A receipt booked in a
+  // different currency is subtracted raw by computeSourceBalance while reports
+  // convert it, so the one row counts two ways. Callers that know the source's
+  // currency pass it and get a hard failure instead.
+  const currency = input.sourceCurrency
+    ? normalizeCurrency(input.sourceCurrency)
+    : input.scan.currency;
+
+  if (
+    input.sourceCurrency &&
+    normalizeCurrency(input.scan.currency) !== currency
+  ) {
+    throw new Error(
+      `Receipt is in ${input.scan.currency}, but the selected source holds ${currency}.`,
+    );
+  }
+
   return {
     amount: input.scan.totalPaid,
     categoryId: input.categoryId,
-    currency: input.scan.currency,
+    currency,
     date: input.date,
     notes: receiptNotes(input.scan),
     photos: input.photos ?? [],

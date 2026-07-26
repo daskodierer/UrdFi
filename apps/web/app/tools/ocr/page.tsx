@@ -20,13 +20,17 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/currency";
+import { normalizeCurrency } from "@/lib/fx/rates";
 import { RECEIPT_PARSER_VERSION } from "@/lib/receipts/parser";
+import { relabelReceiptCurrency } from "@/lib/receipts/split-math";
 import { parseShareDetailsText } from "@/lib/receipts/share-text";
 import type { ReceiptScanResult } from "@/lib/receipts/schema";
 
 const OCR_IFRAME_SRC = "/ocr/index.html";
 const RECEIPT_MESSAGE = "urdfi:receipt-scan-result";
 const SHARE_TEXT_MESSAGE = "urdfi:share-details-text";
+const BRIDGE_READY_MESSAGE = "urdfi:ocr-bridge-ready";
+const BRIDGE_READY_TIMEOUT_MS = 6000;
 
 function todayInputValue() {
   const date = new Date();
@@ -91,6 +95,8 @@ export default function OcrToolPage() {
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeAvailable, setIframeAvailable] = useState(false);
+  const [bridgeReady, setBridgeReady] = useState(false);
+  const [bridgeBlocked, setBridgeBlocked] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [result, setResult] = useState<ReceiptScanResult | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -110,6 +116,34 @@ export default function OcrToolPage() {
         : [],
     [result],
   );
+
+  // A transaction is denominated in its source's currency and amounts are never
+  // converted at write time, so a receipt read as USD must not be booked
+  // against an IDR wallet. addReceiptExpense throws on the mismatch; catch it
+  // here first so the user gets the fix (pick another source, or relabel the
+  // amounts) instead of a failed save. detectCurrency in share-text defaults to
+  // USD when the pasted text carries no marker, so this fires easily.
+  const selectedSource = activeSources.find((source) => source.id === sourceId);
+  const receiptCurrency = result ? normalizeCurrency(result.currency) : "";
+  const sourceCurrency = selectedSource
+    ? normalizeCurrency(selectedSource.currency)
+    : "";
+  const currencyMismatch = Boolean(
+    result && selectedSource && receiptCurrency !== sourceCurrency,
+  );
+
+  // Relabels a misread receipt currency to the selected source's. Amounts are
+  // kept verbatim — nothing here converts money — but they are re-expressed at
+  // the new currency's decimals, so this is only correct when the printed
+  // amounts really are in the source's currency.
+  function applySourceCurrency() {
+    if (!result || !selectedSource) {
+      return;
+    }
+
+    setResult(relabelReceiptCurrency(result, sourceCurrency));
+    setStatus(`Receipt amounts are now read as ${sourceCurrency}.`);
+  }
 
   // Detect whether a fallback OCR HTML app is actually bundled before showing a
   // broken iframe. The native scanner remains the primary path either way.
@@ -132,6 +166,22 @@ export default function OcrToolPage() {
       active = false;
     };
   }, []);
+
+  // A frame refused by frame-ancestors / X-Frame-Options still fires load and
+  // the HEAD probe above still returns 200, so a missing handshake is the only
+  // signal that the panel is blank because framing was blocked.
+  useEffect(() => {
+    if (!iframeAvailable || bridgeReady) {
+      return;
+    }
+
+    const timer = window.setTimeout(
+      () => setBridgeBlocked(true),
+      BRIDGE_READY_TIMEOUT_MS,
+    );
+
+    return () => window.clearTimeout(timer);
+  }, [bridgeReady, iframeAvailable]);
 
   function acceptResult(scan: ReceiptScanResult, message: string) {
     setResult(scan);
@@ -157,6 +207,13 @@ export default function OcrToolPage() {
       const data = event.data as Record<string, unknown> | null;
 
       if (!data || typeof data !== "object" || data.version !== 1) {
+        return;
+      }
+
+      if (data.type === BRIDGE_READY_MESSAGE) {
+        setBridgeReady(true);
+        setBridgeBlocked(false);
+
         return;
       }
 
@@ -199,7 +256,14 @@ export default function OcrToolPage() {
   }
 
   async function createFromResult() {
-    if (!result || !sourceId || !categoryId || !date || isSaving) {
+    if (
+      !result ||
+      !sourceId ||
+      !categoryId ||
+      !date ||
+      isSaving ||
+      currencyMismatch
+    ) {
       return;
     }
 
@@ -258,14 +322,32 @@ export default function OcrToolPage() {
           </CardHeader>
           <CardContent>
             {iframeAvailable ? (
-              <iframe
-                allow="clipboard-read; clipboard-write"
-                className="h-[560px] w-full rounded-md border"
-                ref={iframeRef}
-                sandbox="allow-scripts allow-forms"
-                src={OCR_IFRAME_SRC}
-                title="Fallback receipt OCR"
-              />
+              <div className="space-y-3">
+                <iframe
+                  allow="clipboard-read; clipboard-write"
+                  className="h-[560px] w-full rounded-md border"
+                  ref={iframeRef}
+                  sandbox="allow-scripts allow-forms"
+                  src={OCR_IFRAME_SRC}
+                  title="Fallback receipt OCR"
+                />
+                {bridgeBlocked ? (
+                  <p className="text-sm text-destructive">
+                    The OCR tool never answered. If the panel above is blank,
+                    this deploy is refusing same-origin framing — the{" "}
+                    <code className="rounded bg-muted px-1">/ocr/*</code> rule
+                    in{" "}
+                    <code className="rounded bg-muted px-1">
+                      public/_headers
+                    </code>{" "}
+                    has to allow{" "}
+                    <code className="rounded bg-muted px-1">
+                      frame-ancestors &apos;self&apos;
+                    </code>
+                    . Paste the bill text on the right in the meantime.
+                  </p>
+                ) : null}
+              </div>
             ) : (
               <EmptyState
                 action={
@@ -425,9 +507,35 @@ export default function OcrToolPage() {
               </label>
             ) : null}
 
+            {currencyMismatch ? (
+              <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                <p>
+                  This text was read as {receiptCurrency}, but{" "}
+                  {selectedSource?.name} holds {sourceCurrency}. Pick a{" "}
+                  {receiptCurrency} source, or confirm the amounts are{" "}
+                  {sourceCurrency} — they are booked as printed, never
+                  converted.
+                </p>
+                <Button
+                  onClick={applySourceCurrency}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  Amounts are {sourceCurrency}
+                </Button>
+              </div>
+            ) : null}
+
             <div className="flex flex-wrap items-center gap-3">
               <Button
-                disabled={!sourceId || !categoryId || !date || isSaving}
+                disabled={
+                  !sourceId ||
+                  !categoryId ||
+                  !date ||
+                  isSaving ||
+                  currencyMismatch
+                }
                 onClick={createFromResult}
                 type="button"
               >

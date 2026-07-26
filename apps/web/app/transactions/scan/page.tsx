@@ -16,7 +16,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { ComponentProps, FormEvent, useMemo, useRef, useState } from "react";
 
 import { useFinance } from "@/components/finance-provider";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +34,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney, parseCurrencyAmount } from "@/lib/currency";
 import type { TransactionPhoto } from "@/lib/finance/types";
+import { normalizeCurrency } from "@/lib/fx/rates";
 import { createId, nowIso } from "@/lib/id";
 import {
   RECEIPT_PARSER_VERSION,
@@ -45,7 +46,11 @@ import {
   extractReceiptWithGemini,
   validateReceiptOcrModel,
 } from "@/lib/receipts/ocr-config";
-import { computeReceiptSplit } from "@/lib/receipts/split-math";
+import {
+  computeItemsSubtotal,
+  computeReceiptSplit,
+  relabelReceiptCurrency,
+} from "@/lib/receipts/split-math";
 import type {
   ReceiptImage,
   ReceiptItem,
@@ -81,6 +86,39 @@ function parseNumber(value: string) {
 
 function parseOptionalNumber(value: string) {
   return value.trim() === "" ? undefined : parseNumber(value);
+}
+
+type MoneyInputProps = Omit<
+  ComponentProps<typeof Input>,
+  "onChange" | "value"
+> & {
+  onCommit: (value: number | undefined) => void;
+  // Optional fields commit `undefined` for an empty box (the split then derives
+  // them); required ones commit 0.
+  optional?: boolean;
+  value: number | undefined;
+};
+
+// Money fields hold their raw keystrokes while they are being edited. Rendering
+// String(parsed) back on every change swallows a typed decimal point —
+// parseCurrencyAmount("12.") is 12 — so typing "12.50" would land as 1250.
+function MoneyInput({ onCommit, optional, value, ...props }: MoneyInputProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  return (
+    <Input
+      {...props}
+      inputMode="decimal"
+      onBlur={() => setDraft(null)}
+      onChange={(event) => {
+        const next = event.target.value;
+
+        setDraft(next);
+        onCommit(optional ? parseOptionalNumber(next) : parseNumber(next));
+      }}
+      value={draft ?? (value === undefined ? "" : String(value))}
+    />
+  );
 }
 
 function splitMemberNames(value: string) {
@@ -221,7 +259,18 @@ export default function ReceiptScanPage() {
   const selectedSource = sources.find(
     (source) => source.id === effectiveSourceId,
   );
-  const canSave = Boolean(scan && effectiveSourceId && categoryId && date);
+  const receiptCurrency = scan ? normalizeCurrency(scan.currency) : "";
+  const sourceCurrency = selectedSource
+    ? normalizeCurrency(selectedSource.currency)
+    : "";
+  // The saved transaction is booked in scan.currency against this source, so a
+  // mismatch would leave a row the balance subtracts raw and reports convert.
+  const currencyMismatch = Boolean(
+    scan && selectedSource && receiptCurrency !== sourceCurrency,
+  );
+  const canSave = Boolean(
+    scan && effectiveSourceId && categoryId && date && !currencyMismatch,
+  );
   const warnings = scan?.warnings ?? [];
   const memberTotal = useMemo(
     () =>
@@ -234,6 +283,10 @@ export default function ReceiptScanPage() {
   const memberNames = useMemo(
     () => splitMemberNames(memberDraft),
     [memberDraft],
+  );
+  const itemsSubtotal = useMemo(
+    () => (scan ? computeItemsSubtotal(scan.items, scan.currency) : 0),
+    [scan],
   );
   const owedToMe = useMemo(() => {
     if (!scan) {
@@ -427,6 +480,22 @@ export default function ReceiptScanPage() {
     };
 
     setScan(recomputeScanWithItems(nextScan, nextScan.items));
+  }
+
+  // Relabels a misread receipt currency to the selected source's. Amounts are
+  // kept verbatim — nothing here converts money, so this is only correct when
+  // the printed amounts really are in the source's currency — but they are
+  // re-expressed at the new currency's decimals. This cannot just re-run the
+  // split: a share-text import (parseShareDetailsText always returns items: [])
+  // has member totals and no items, and re-splitting that erases every member
+  // total. relabelReceiptCurrency branches on that and is shared with /tools/ocr.
+  function applySourceCurrency() {
+    if (!scan || !selectedSource) {
+      return;
+    }
+
+    setScan(relabelReceiptCurrency(scan, sourceCurrency));
+    setStatus(`Receipt amounts are now read as ${sourceCurrency}.`);
   }
 
   function updateReceiptSummary(
@@ -917,32 +986,28 @@ export default function ReceiptScanPage() {
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor={`${item.id}-gross`}>Gross</Label>
-                            <Input
+                            <MoneyInput
                               id={`${item.id}-gross`}
-                              inputMode="decimal"
-                              onChange={(event) =>
+                              onCommit={(value) =>
                                 updateItem(item.id, {
-                                  grossLineTotal: parseNumber(
-                                    event.target.value,
-                                  ),
+                                  grossLineTotal: value ?? 0,
                                 })
                               }
-                              value={String(item.grossLineTotal)}
+                              value={item.grossLineTotal}
                             />
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor={`${item.id}-discount`}>
                               Discount
                             </Label>
-                            <Input
+                            <MoneyInput
                               id={`${item.id}-discount`}
-                              inputMode="decimal"
-                              onChange={(event) =>
+                              onCommit={(value) =>
                                 updateItem(item.id, {
-                                  lineDiscount: parseNumber(event.target.value),
+                                  lineDiscount: value ?? 0,
                                 })
                               }
-                              value={String(item.lineDiscount)}
+                              value={item.lineDiscount}
                             />
                           </div>
                           <div className="flex items-end gap-2">
@@ -967,9 +1032,12 @@ export default function ReceiptScanPage() {
 
                         <div className="space-y-2">
                           {item.assignments.map((assignment, index) => (
+                            // Keyed by position only: the person name is edited
+                            // in this row, so keying on it would remount the
+                            // input and drop focus on every keystroke.
                             <div
                               className="grid gap-2 md:grid-cols-[1fr_130px_120px_auto]"
-                              key={`${item.id}-${assignment.personName}-${index}`}
+                              key={`${item.id}-${index}`}
                             >
                               <Input
                                 aria-label="Person"
@@ -1000,15 +1068,14 @@ export default function ReceiptScanPage() {
                                   </option>
                                 ))}
                               </Select>
-                              <Input
+                              <MoneyInput
                                 aria-label="Split value"
-                                inputMode="decimal"
-                                onChange={(event) =>
+                                onCommit={(value) =>
                                   updateAssignment(item.id, index, {
-                                    value: parseNumber(event.target.value),
+                                    value: value ?? 0,
                                   })
                                 }
-                                value={String(assignment.value)}
+                                value={assignment.value}
                               />
                               <Button
                                 aria-label={`Remove ${assignment.personName}`}
@@ -1096,6 +1163,26 @@ export default function ReceiptScanPage() {
                   />
                 </div>
               </div>
+
+              {currencyMismatch ? (
+                <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                  <p>
+                    This receipt was read as {receiptCurrency}, but{" "}
+                    {selectedSource?.name} holds {sourceCurrency}. Pick a{" "}
+                    {receiptCurrency} source, or confirm the amounts are{" "}
+                    {sourceCurrency} — they are booked as printed, never
+                    converted.
+                  </p>
+                  <Button
+                    onClick={applySourceCurrency}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Amounts are {sourceCurrency}
+                  </Button>
+                </div>
+              ) : null}
 
               <Button disabled={!canSave || isSaving} type="submit">
                 <Save aria-hidden="true" className="h-4 w-4" />
@@ -1197,71 +1284,60 @@ export default function ReceiptScanPage() {
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-2">
                         <Label htmlFor="scan-subtotal">Subtotal</Label>
-                        <Input
+                        <MoneyInput
                           id="scan-subtotal"
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            updateScanTotals({
-                              subtotal: parseOptionalNumber(event.target.value),
-                            })
+                          onCommit={(value) =>
+                            updateScanTotals({ subtotal: value })
                           }
-                          value={scan.subtotal?.toString() ?? ""}
+                          optional
+                          placeholder={String(itemsSubtotal)}
+                          value={scan.subtotal}
                         />
+                        <p className="text-xs text-muted-foreground">
+                          Left blank it follows the item lines (
+                          {formatMoney(itemsSubtotal, scan.currency)}).
+                        </p>
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor="scan-tax">Tax</Label>
-                        <Input
+                        <MoneyInput
                           id="scan-tax"
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            updateScanTotals({
-                              tax: parseOptionalNumber(event.target.value),
-                            })
-                          }
-                          value={scan.tax?.toString() ?? ""}
+                          onCommit={(value) => updateScanTotals({ tax: value })}
+                          optional
+                          value={scan.tax}
                         />
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor="scan-service">Service</Label>
-                        <Input
+                        <MoneyInput
                           id="scan-service"
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            updateScanTotals({
-                              serviceCharge: parseOptionalNumber(
-                                event.target.value,
-                              ),
-                            })
+                          onCommit={(value) =>
+                            updateScanTotals({ serviceCharge: value })
                           }
-                          value={scan.serviceCharge?.toString() ?? ""}
+                          optional
+                          value={scan.serviceCharge}
                         />
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor="scan-fees">Fees</Label>
-                        <Input
+                        <MoneyInput
                           id="scan-fees"
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            updateScanTotals({
-                              fees: parseOptionalNumber(event.target.value),
-                            })
+                          onCommit={(value) =>
+                            updateScanTotals({ fees: value })
                           }
-                          value={scan.fees?.toString() ?? ""}
+                          optional
+                          value={scan.fees}
                         />
                       </div>
                       <div className="space-y-2 sm:col-span-2">
                         <Label htmlFor="scan-discount">Global discount</Label>
-                        <Input
+                        <MoneyInput
                           id="scan-discount"
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            updateScanTotals({
-                              globalDiscount: parseOptionalNumber(
-                                event.target.value,
-                              ),
-                            })
+                          onCommit={(value) =>
+                            updateScanTotals({ globalDiscount: value })
                           }
-                          value={scan.globalDiscount?.toString() ?? ""}
+                          optional
+                          value={scan.globalDiscount}
                         />
                       </div>
                     </div>
@@ -1287,9 +1363,11 @@ export default function ReceiptScanPage() {
                     <div className="space-y-2">
                       <p className="text-sm font-medium">Receipt summaries</p>
                       {scan.receipts.map((receipt, index) => (
+                        // Same reason as the split rows: the tag is edited
+                        // here, so it cannot be part of the key.
                         <div
                           className="grid gap-2 rounded-md border p-3 text-sm"
-                          key={`${receipt.tag}-${index}`}
+                          key={`receipt-${index}`}
                         >
                           <div className="grid gap-2 sm:grid-cols-[90px_1fr]">
                             <div className="space-y-1">
@@ -1325,15 +1403,14 @@ export default function ReceiptScanPage() {
                             <Label htmlFor={`receipt-${index}-total`}>
                               Receipt total
                             </Label>
-                            <Input
+                            <MoneyInput
                               id={`receipt-${index}-total`}
-                              inputMode="decimal"
-                              onChange={(event) =>
+                              onCommit={(value) =>
                                 updateReceiptSummary(index, {
-                                  grandTotal: parseNumber(event.target.value),
+                                  grandTotal: value ?? 0,
                                 })
                               }
-                              value={receipt.grandTotal.toString()}
+                              value={receipt.grandTotal}
                             />
                           </div>
                           <p className="text-xs text-muted-foreground">

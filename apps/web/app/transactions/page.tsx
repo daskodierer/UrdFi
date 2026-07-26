@@ -305,6 +305,9 @@ export default function TransactionsPage() {
         .sort((a, b) => a.localeCompare(b)),
     [transactions],
   );
+  // selectedIds survives filter changes, so bulk actions are driven by the
+  // visible intersection instead: the badge, the buttons and the mutations all
+  // read this one list, and a row the filters hide can never be touched.
   const selectedTransactions = filteredTransactions.filter((transaction) =>
     selectedIds.has(transaction.id),
   );
@@ -365,15 +368,24 @@ export default function TransactionsPage() {
           return;
         }
 
-        const amount = parseAmount(form.amount);
+        if (rate) {
+          // Read the amount out of the latest form state instead of depending on
+          // it: with form.amount as a dep, typing an amount re-ran the effect,
+          // the ref guard early-returned, and the cleanup cancelled this fetch.
+          setForm((current) => {
+            const amount = parseAmount(current.amount);
 
-        if (rate && amount > 0) {
-          setForm((current) => ({
-            ...current,
-            destinationAmount: String(
-              roundCurrencyAmount(amount * rate.rate, destinationCurrency),
-            ),
-          }));
+            if (amount <= 0) {
+              return current;
+            }
+
+            return {
+              ...current,
+              destinationAmount: String(
+                roundCurrencyAmount(amount * rate.rate, destinationCurrency),
+              ),
+            };
+          });
         }
 
         setFxStatus("Rate saved.");
@@ -389,7 +401,6 @@ export default function TransactionsPage() {
     };
   }, [
     destinationCurrency,
-    form.amount,
     fxLookup,
     refreshFxRate,
     sourceCurrency,
@@ -568,7 +579,7 @@ export default function TransactionsPage() {
   }
 
   async function applyBulkEdit() {
-    const ids = Array.from(selectedIds);
+    const ids = selectedTransactions.map((transaction) => transaction.id);
 
     if (!ids.length) {
       return;
@@ -584,7 +595,7 @@ export default function TransactionsPage() {
   }
 
   async function deleteSelected() {
-    const ids = Array.from(selectedIds);
+    const ids = selectedTransactions.map((transaction) => transaction.id);
 
     if (!ids.length) {
       return;
@@ -1089,7 +1100,8 @@ export default function TransactionsPage() {
               </Select>
               <Button
                 disabled={
-                  !selectedIds.size || (!bulkCategoryId && !bulkSourceId)
+                  !selectedTransactions.length ||
+                  (!bulkCategoryId && !bulkSourceId)
                 }
                 onClick={applyBulkEdit}
                 size="sm"
@@ -1098,7 +1110,7 @@ export default function TransactionsPage() {
                 Apply
               </Button>
               <Button
-                disabled={!selectedIds.size}
+                disabled={!selectedTransactions.length}
                 onClick={deleteSelected}
                 size="sm"
                 type="button"

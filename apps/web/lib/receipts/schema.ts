@@ -38,6 +38,8 @@ export interface ReceiptScanResult {
   date?: string;
   time?: string;
   totalPaid: number;
+  // Printed/manual subtotal only. Undefined means "derive it from the item
+  // lines", so re-running the split after an item edit follows the items.
   subtotal?: number;
   tax?: number;
   serviceCharge?: number;
@@ -81,6 +83,7 @@ export interface ReceiptSplitInput {
   merchant?: string;
   date?: string;
   time?: string;
+  // Undefined falls back to the item lines; see ReceiptScanResult.subtotal.
   subtotal?: number;
   tax?: number;
   serviceCharge?: number;

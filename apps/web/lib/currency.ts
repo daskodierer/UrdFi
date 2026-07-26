@@ -32,6 +32,12 @@ export function formatMoney(amount: number, currency: string) {
   }).format(Number.isFinite(amount) ? amount : 0);
 }
 
+// An accounting negative is a parenthesised *number* — "(150)", "($1,234.56)".
+// Anything else between the parens is a note ("150 (cash)") and must not flip
+// the sign, so nothing but a currency marker may sit next to the digits.
+const ACCOUNTING_NEGATIVE =
+  /\(\s*(?:[$€£]|rp|idr|usd|eur|gbp)?[.,\s]*\d[\d.,\s]*(?:[$€£]|rp|idr|usd|eur|gbp)?\s*\)/i;
+
 // The one locale-aware money parser for the whole app. Handles thousands vs.
 // decimal separators (US "1,234.56", EU/IDR "1.234,56"), rupiah grouping,
 // currency symbols, and accounting/parenthesised negatives. Returns null when
@@ -45,7 +51,7 @@ export function parseMoneyValue(value: string): number | null {
   }
 
   const negative =
-    /\((.*)\)/.test(trimmed) ||
+    ACCOUNTING_NEGATIVE.test(trimmed) ||
     /(^|[:\s])- ?(?:[$€£]|\d|rp\b|idr\b|usd\b|eur\b|gbp\b)/i.test(trimmed);
   const hasRupiah = /\b(idr|rp)\b/i.test(trimmed);
   const numeric = trimmed
@@ -60,10 +66,20 @@ export function parseMoneyValue(value: string): number | null {
   if (separator) {
     const parts = numeric.split(separator);
     const finalGroup = parts.at(-1) ?? "";
+    const otherSeparator = separator === "," ? "." : ",";
+    // Two cases where grouping is impossible, so the heuristics below must not
+    // run: the other separator is present too, which already fixed the roles
+    // ("1,234.567"), and a leading group starting with 0, which no thousands
+    // group ever does ("0.750" is 0.75, never 750).
+    const groupingRuledOut =
+      numeric.includes(otherSeparator) || numeric.startsWith("0");
+    // Everything left is the documented ambiguity: a lone separator before
+    // three digits reads as grouping, so "1.500" and "Rp 250.000" survive.
     const looksLikeThousands =
-      hasRupiah ||
-      (finalGroup.length === 3 && parts.length > 1) ||
-      parts.length > 2;
+      !groupingRuledOut &&
+      (hasRupiah ||
+        (finalGroup.length === 3 && parts.length > 1) ||
+        parts.length > 2);
 
     normalized = looksLikeThousands
       ? numeric.replace(/[.,]/g, "")

@@ -332,9 +332,37 @@ export function buildTransactionsFromCsv(input: {
     }
 
     const rawCurrency = cell(row, input.mapping, "currency").toUpperCase();
-    const currency = /^[A-Z]{3}$/.test(rawCurrency)
-      ? rawCurrency
-      : input.defaultCurrency;
+    const effectiveSource =
+      source ??
+      (fallbackSource
+        ? sources.get(normalizeLookup(fallbackSource))
+        : undefined);
+    // Balances subtract the raw amount from the source while budgets and reports
+    // filter on `currency`, so a row that disagrees with its source would leave
+    // the balance without ever reaching the matching budget. Compared
+    // case/space-insensitively: the cell is already uppercased, but a source
+    // restored from a hand-edited backup may carry "usd", and a spurious
+    // mismatch here aborts the whole import.
+    if (
+      effectiveSource &&
+      /^[A-Z]{3}$/.test(rawCurrency) &&
+      rawCurrency !== effectiveSource.currency.trim().toUpperCase()
+    ) {
+      errors.push(
+        `Row ${rowNumber}: currency "${rawCurrency}" must match source "${effectiveSource.name}" (${effectiveSource.currency}).`,
+      );
+      return;
+    }
+
+    // Past the check the row IS the source's currency, so denominate it in the
+    // source's stored spelling — that is what every downstream comparison
+    // (balances, budget scope, report grouping) comes back to. An unmapped or
+    // unusable currency cell follows the source too, rather than the app
+    // default, so a CSV with no currency column imports into a non-primary
+    // wallet unchanged.
+    const currency =
+      effectiveSource?.currency ??
+      (/^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : input.defaultCurrency);
 
     // A cross-currency transfer needs a converted received amount, which the CSV
     // doesn't carry and this pure builder can't compute (no FX rates). Reject the
