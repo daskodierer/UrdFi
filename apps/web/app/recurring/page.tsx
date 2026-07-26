@@ -29,6 +29,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney, parseAmount } from "@/lib/currency";
+import { parseLocalDate } from "@/lib/finance/dates";
 import { formatDateOnly } from "@/lib/format-date";
 import type {
   RecurringCadence,
@@ -36,7 +37,10 @@ import type {
   RecurringRuleInput,
   RecurringTransactionType,
 } from "@/lib/finance/types";
-import { generateRecurringOccurrences } from "@/lib/recurring/engine";
+import {
+  generateRecurringOccurrences,
+  summarizeSubscriptionMonth,
+} from "@/lib/recurring/engine";
 import { cn } from "@/lib/utils";
 
 type RecurringFormState = {
@@ -255,16 +259,18 @@ export default function RecurringPage() {
   const openUpcoming = upcoming.filter(
     (occurrence) => occurrence.status === "scheduled",
   );
-  const monthlySubscriptions = upcoming.filter(
-    (occurrence) =>
-      occurrence.rule.subscription &&
-      occurrence.rule.transactionType === "expense" &&
-      occurrence.currency === settings.primaryCurrency &&
-      occurrence.status !== "skipped",
-  );
-  const monthlySubscriptionTotal = monthlySubscriptions.reduce(
-    (sum, occurrence) => sum + occurrence.amount,
-    0,
+  // Scoped to the calendar month, not the 45-day horizon above: the Home tile
+  // carries the same label and must report the same number.
+  const monthKey = todayInputValue().slice(0, 7);
+  const subscriptionSummary = useMemo(
+    () =>
+      summarizeSubscriptionMonth({
+        currency: settings.primaryCurrency,
+        month: parseLocalDate(`${monthKey}-01`),
+        records: recurringOccurrences,
+        rules: recurringRules,
+      }),
+    [monthKey, recurringOccurrences, recurringRules, settings.primaryCurrency],
   );
   const canSave =
     form.title.trim().length > 0 &&
@@ -613,7 +619,10 @@ export default function RecurringPage() {
           <div className="rounded-lg border bg-card p-4">
             <p className="text-xs text-muted-foreground">Subscriptions</p>
             <p className="mt-1 text-2xl font-semibold">
-              {formatMoney(monthlySubscriptionTotal, settings.primaryCurrency)}
+              {formatMoney(subscriptionSummary.total, settings.primaryCurrency)}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {subscriptionSummary.count} this month
             </p>
           </div>
         </div>

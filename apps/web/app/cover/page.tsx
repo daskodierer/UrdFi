@@ -29,6 +29,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { computeCoverSplit, summarizeCoverDebts } from "@/lib/cover/math";
 import { formatMoney, parseAmount } from "@/lib/currency";
+import { parseLocalDate } from "@/lib/finance/dates";
 import { formatDateOnly } from "@/lib/format-date";
 import type {
   CoverParticipant,
@@ -96,10 +97,12 @@ function amountSettled(
     .reduce((sum, settlement) => sum + settlement.amount, 0);
 }
 
+// Must match summarizeCoverDebts' age math, or the per-cover badge and the
+// "Overdue reminders" tile disagree by a day west/east of UTC.
 function coverAgeDays(date: string) {
   return Math.max(
     0,
-    Math.floor((Date.now() - new Date(date).getTime()) / 86_400_000),
+    Math.floor((Date.now() - parseLocalDate(date).getTime()) / 86_400_000),
   );
 }
 

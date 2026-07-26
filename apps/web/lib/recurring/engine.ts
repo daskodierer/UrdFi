@@ -38,6 +38,16 @@ function daysInMonth(year: number, monthIndex: number) {
   return new Date(year, monthIndex + 1, 0).getDate();
 }
 
+function countDaysBetween(start: Date, end: Date) {
+  // Compare calendar days, not elapsed milliseconds, so DST shifts cannot
+  // round a whole-day gap down.
+  return Math.round(
+    (Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()) -
+      Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) /
+      86_400_000,
+  );
+}
+
 function addMonthsClamped(date: Date, months: number, targetDay: number) {
   const year = date.getFullYear();
   const monthIndex = date.getMonth() + months;
@@ -140,6 +150,70 @@ function getNextOccurrence(rule: RecurringRule, date: Date) {
   return addDays(date, normalizeInterval(rule.customIntervalDays, interval));
 }
 
+// Jump straight to the first occurrence at or after `from` instead of stepping
+// through the rule's whole history: the iteration guard below is a runaway
+// backstop, and spending it on discarded occurrences makes long-lived
+// short-cadence rules disappear from the window entirely.
+function advanceToWindowStart(rule: RecurringRule, first: Date, from: Date) {
+  if (first >= from) {
+    return first;
+  }
+
+  const interval = normalizeInterval(rule.interval);
+
+  if (rule.cadence === "monthly") {
+    const months =
+      (from.getFullYear() - first.getFullYear()) * 12 +
+      from.getMonth() -
+      first.getMonth();
+    const steps = Math.max(Math.floor(months / interval), 0);
+    const candidate =
+      steps > 0
+        ? addMonthsClamped(
+            first,
+            steps * interval,
+            rule.dayOfMonth ?? parseDateKey(rule.startDate).getDate(),
+          )
+        : first;
+
+    // Landing in `from`'s own month can still fall short of its day; one more
+    // step always clears it because the floor above never overshoots.
+    return candidate >= from ? candidate : getNextOccurrence(rule, candidate);
+  }
+
+  if (rule.cadence === "yearly") {
+    const start = parseDateKey(rule.startDate);
+    const steps = Math.max(
+      Math.floor((from.getFullYear() - first.getFullYear()) / interval),
+      0,
+    );
+    // Only the steps after the first snap to monthOfYear/dayOfMonth, so a
+    // zero-step jump has to leave the first occurrence untouched.
+    const candidate =
+      steps > 0
+        ? addYearsClamped(
+            first,
+            steps * interval,
+            rule.monthOfYear ?? start.getMonth() + 1,
+            rule.dayOfMonth ?? start.getDate(),
+          )
+        : first;
+
+    return candidate >= from ? candidate : getNextOccurrence(rule, candidate);
+  }
+
+  const stride =
+    rule.cadence === "daily"
+      ? interval
+      : rule.cadence === "weekly"
+        ? interval * 7
+        : normalizeInterval(rule.customIntervalDays, interval);
+
+  const steps = Math.ceil(countDaysBetween(first, from) / stride);
+
+  return addDays(first, steps * stride);
+}
+
 export function generateRecurringOccurrences(input: {
   fromDate: string;
   records: RecurringOccurrenceRecord[];
@@ -162,27 +236,25 @@ export function generateRecurringOccurrences(input: {
     }
 
     const end = rule.endDate ? parseDateKey(rule.endDate) : to;
-    let occurrence = getFirstOccurrence(rule);
+    let occurrence = advanceToWindowStart(rule, getFirstOccurrence(rule), from);
     let guard = 0;
 
+    // The guard only ever counts occurrences inside the requested window.
     while (occurrence <= to && occurrence <= end && guard < 1_000) {
       const occurrenceDate = toDateKey(occurrence);
+      const record = recordsByOccurrence.get(
+        getRecordKey(rule.id, occurrenceDate),
+      );
 
-      if (occurrence >= from) {
-        const record = recordsByOccurrence.get(
-          getRecordKey(rule.id, occurrenceDate),
-        );
-
-        occurrences.push({
-          amount: rule.amount,
-          currency: rule.currency,
-          occurrenceDate,
-          recordId: record?.id,
-          rule,
-          status: record?.status ?? "scheduled",
-          transactionId: record?.transactionId,
-        });
-      }
+      occurrences.push({
+        amount: rule.amount,
+        currency: rule.currency,
+        occurrenceDate,
+        recordId: record?.id,
+        rule,
+        status: record?.status ?? "scheduled",
+        transactionId: record?.transactionId,
+      });
 
       occurrence = getNextOccurrence(rule, occurrence);
       guard += 1;
@@ -194,6 +266,35 @@ export function generateRecurringOccurrences(input: {
       ? a.rule.title.localeCompare(b.rule.title)
       : a.occurrenceDate.localeCompare(b.occurrenceDate),
   );
+}
+
+// A recurring rule books money into its source, so it follows that source's
+// archived state. generateRecurringOccurrences only filters on `rule.archived`,
+// while Home, reports and every picker only look at sources with `!archived`: a
+// live rule on an archived source would keep offering "Paid" under Upcoming and
+// book a fresh transaction into a balance the user can no longer see. Restoring
+// the source unarchives them again, so archive/restore round-trips — a rule the
+// user had parked on its own comes back too, which is the lesser surprise of the
+// two (it only reappears as "scheduled" and books nothing until it is tapped).
+//
+// Returns only the rules whose `archived` actually changes, so callers can put
+// the source and its rules in one transaction without rewriting untouched rows.
+export function setSourceRulesArchived(input: {
+  archived: boolean;
+  rules: RecurringRule[];
+  sourceId: string;
+  timestamp: string;
+}) {
+  return input.rules
+    .filter(
+      (rule) =>
+        rule.sourceId === input.sourceId && rule.archived !== input.archived,
+    )
+    .map((rule) => ({
+      ...rule,
+      archived: input.archived,
+      updatedAt: input.timestamp,
+    }));
 }
 
 export function summarizeSubscriptionMonth(input: {
