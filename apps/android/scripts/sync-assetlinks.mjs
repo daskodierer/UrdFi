@@ -12,7 +12,10 @@ const assetLinksPath = join(
   "apps/web/public/.well-known/assetlinks.json",
 );
 const twaManifest = JSON.parse(readFileSync(twaManifestPath, "utf8"));
-const keystorePath = resolve(androidRoot, twaManifest.signingKey.path);
+// twa-manifest.json stores signingKey.path repo-root relative, because
+// Bubblewrap runs with cwd = repoRoot and hands the value straight to
+// jarsigner. Resolve it the same way here.
+const keystorePath = resolve(repoRoot, twaManifest.signingKey.path);
 const alias = twaManifest.signingKey.alias;
 
 function fail(message) {

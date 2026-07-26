@@ -40,12 +40,29 @@ function transaction(input: Partial<Transaction>): Transaction {
   };
 }
 
+// Months are built with the local Date constructor throughout: `new Date("2026-06-01")`
+// parses as UTC midnight and lands on May 31 west of UTC, which would bound May.
 describe("computeBudgetPeriod", () => {
+  test("bounds the month from the local civil date", () => {
+    const result = computeBudgetPeriod({
+      budget: budget(),
+      month: new Date(2026, 5, 1),
+      today: new Date(2026, 5, 1),
+      transactions: [
+        transaction({ amount: 12, date: "2026-06-01", id: "txn-1" }),
+      ],
+    });
+
+    expect(result.monthStart).toBe("2026-06-01");
+    expect(result.monthEnd).toBe("2026-06-30");
+    expect(result.spent).toBe(12);
+  });
+
   test("summarizes expense spending in the selected calendar month", () => {
     const result = computeBudgetPeriod({
       budget: budget(),
-      month: new Date("2026-06-10"),
-      today: new Date("2026-06-15"),
+      month: new Date(2026, 5, 10),
+      today: new Date(2026, 5, 15),
       transactions: [
         transaction({ amount: 25, date: "2026-06-03", id: "txn-1" }),
         transaction({ amount: 10, date: "2026-05-31", id: "txn-2" }),
@@ -62,8 +79,8 @@ describe("computeBudgetPeriod", () => {
   test("subtracts refunds from spending", () => {
     const result = computeBudgetPeriod({
       budget: budget(),
-      month: new Date("2026-06-01"),
-      today: new Date("2026-06-02"),
+      month: new Date(2026, 5, 1),
+      today: new Date(2026, 5, 2),
       transactions: [
         transaction({ amount: 40, id: "txn-1" }),
         transaction({ amount: 15, id: "txn-2", type: "refund" }),
@@ -77,7 +94,7 @@ describe("computeBudgetPeriod", () => {
   test("can limit spending to a source", () => {
     const result = computeBudgetPeriod({
       budget: budget({ scope: "source", sourceId: "source-2" }),
-      month: new Date("2026-06-01"),
+      month: new Date(2026, 5, 1),
       transactions: [
         transaction({ amount: 40, id: "txn-1", sourceId: "source-1" }),
         transaction({ amount: 30, id: "txn-2", sourceId: "source-2" }),
@@ -90,8 +107,8 @@ describe("computeBudgetPeriod", () => {
   test("rounds 0-decimal currencies to whole units", () => {
     const result = computeBudgetPeriod({
       budget: budget({ currency: "IDR", monthlyLimit: 100_000 }),
-      month: new Date("2026-06-01"),
-      today: new Date("2026-06-02"),
+      month: new Date(2026, 5, 1),
+      today: new Date(2026, 5, 2),
       transactions: [
         transaction({
           amount: 33_333.33,
@@ -139,7 +156,7 @@ describe("computeBudgetPeriod", () => {
       budget: budget({ coverMode: "my-share" }),
       coverExpenses,
       coverParticipants,
-      month: new Date("2026-06-01"),
+      month: new Date(2026, 5, 1),
       transactions: [transaction({ amount: 90, id: "txn-1" })],
     });
 

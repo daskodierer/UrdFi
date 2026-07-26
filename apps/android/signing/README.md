@@ -9,9 +9,13 @@ keytool -genkeypair -v -keystore urdfi-release.keystore -alias urdfi -keyalg RSA
 ```
 
 After generating the keystore, export the SHA-256 certificate fingerprint and
-replace the placeholder in:
+write it into:
 
 `apps/web/public/.well-known/assetlinks.json`
+
+That file already carries a real fingerprint for the current keystore — there is
+no placeholder left to replace. Only regenerate it if you have created a new
+keystore.
 
 Example fingerprint command:
 

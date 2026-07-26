@@ -4,10 +4,16 @@ import { fileURLToPath } from "node:url";
 const appRoot = new URL("..", import.meta.url);
 const appRootPath = fileURLToPath(appRoot);
 const nextEnvPath = fileURLToPath(new URL("next-env.d.ts", appRoot));
-const next = fileURLToPath(new URL("node_modules/.bin/next.exe", appRoot));
-const playwright = fileURLToPath(
-  new URL("node_modules/.bin/playwright.exe", appRoot),
-);
+
+// Bun writes `<name>.exe` shims on Windows and extensionless ones elsewhere.
+function binPath(name) {
+  const suffix = process.platform === "win32" ? ".exe" : "";
+
+  return fileURLToPath(new URL(`node_modules/.bin/${name}${suffix}`, appRoot));
+}
+
+const next = binPath("next");
+const playwright = binPath("playwright");
 const nextEnvBefore = await Bun.file(nextEnvPath).text().catch(() => null);
 
 async function findFreePort() {

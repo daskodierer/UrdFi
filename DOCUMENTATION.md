@@ -9,7 +9,9 @@ and deployment. For pull request rules, see
 UrdFi keeps the data model small enough to inspect without guesswork:
 
 - Sources: places money lives, such as cash, bank accounts, credit cards, and
-  e-wallets.
+  e-wallets. A source that still has ledger history is archived instead of
+  deleted, so past transactions stay readable; archived sources are hidden from
+  pickers and balances and can be restored from the Sources page.
 - Categories: a flat, editable list used to describe spending and income.
 - Transactions: expenses, income, transfers, refunds, corrections, upcoming
   items, and recurring materialized records.
@@ -57,6 +59,12 @@ Receipt scan can:
 - Save a normal expense transaction.
 - Create a linked Cover when the receipt has multiple people.
 
+A receipt is always booked in the currency printed on it. If the scanned
+currency differs from the selected source's currency, the save is blocked
+rather than converted silently: pick a source in the receipt's currency, or
+relabel the receipt to the source's currency, which re-runs the split at that
+currency's decimals.
+
 The Gemini key and selected OCR model are stored locally in settings. The app
 does not ship a production OCR API key.
 
@@ -86,9 +94,11 @@ UrdFi can move data through:
   available.
 - Wipe-all from Settings.
 
-Imports replace local data on the current device. App lock credentials,
-device-local OCR settings, and backup settings are kept where the import path
-supports them.
+Imports replace local finance data on the current device. Device-local settings
+are never taken from the backup file: the app lock credentials, the OCR API key,
+and the auto-backup folder choice are dropped from the imported settings and the
+values already on the device are kept. This keeps unlock working after an
+import, since restored records are re-encrypted under the current key.
 
 ## Development Setup
 
@@ -127,15 +137,19 @@ bun run format       # Format the web workspace
 Android/TWA commands:
 
 ```bash
-bun run twa:preflight
-bun run twa:sync-assetlinks
-bun run twa:init
-bun run twa:validate
-bun run twa:build
+bun run twa:preflight            # Check keystore, JDK, SDK, and signed bundle
+bun run twa:sync-assetlinks      # Write assetlinks.json from the local keystore
+bun run twa:validate-assetlinks  # Deterministic Digital Asset Links check
+bun run twa:init                 # Generate the TWA project (interactive)
+bun run twa:update               # Re-apply twa-manifest.json to the project
+bun run twa:build                # Signed release bundle
+bun run twa:build-unsigned       # Compile smoke test only
+bun run twa:verify-aab           # Confirm the bundle is signed
+bun run twa:validate             # Bubblewrap PWA validation (rate limited)
 ```
 
-Android packaging is not release-ready yet. See
-[apps/android/README.md](apps/android/README.md) before using these commands.
+Follow [apps/android/RELEASE_CHECKLIST.md](apps/android/RELEASE_CHECKLIST.md)
+for a release; see [apps/android/README.md](apps/android/README.md) for setup.
 
 ## Project Structure
 
@@ -168,8 +182,8 @@ runtime assumptions unless the deployment target changes.
 
 ## Android Target
 
-The Android path uses a Trusted Web Activity generated with Bubblewrap. It is
-still in progress.
+The Android path uses a Trusted Web Activity generated with Bubblewrap. The
+release tooling is in place; no release has been published yet.
 
 Before a release build:
 
@@ -177,8 +191,18 @@ Before a release build:
 - Generate or provide the release keystore.
 - Sync `apps/web/public/.well-known/assetlinks.json`.
 - Run the TWA preflight and validation commands.
-- Keep keystores, APKs, AABs, and generated root-level Android output out of
-  Git.
+
+Two bundles exist after a build, at different paths. Bubblewrap signs the
+release bundle itself and writes it to `app-release-bundle.aab` at the repo
+root; the Gradle output under `app/build/outputs` is never signed and is not
+submission-ready. Submit the repo-root bundle.
+
+Google Play re-signs the upload, so its App Signing certificate must be added
+to `assetlinks.json` alongside the upload fingerprint. Without it, Digital
+Asset Links verification fails and the installed app shows the browser URL bar.
+
+Keystores, APKs, AABs, and generated root-level Android output are ignored by
+Git.
 
 ## Project Rules
 

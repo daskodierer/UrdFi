@@ -4,12 +4,18 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const androidRoot = join(repoRoot, "apps/android");
 
 const PLACEHOLDER_FINGERPRINT =
   "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00";
 const SHA256_FINGERPRINT_PATTERN =
   /^[A-F0-9]{2}(?::[A-F0-9]{2}){31}$/i;
+const REQUIRED_BUILD_TOOLS_VERSION = "34.0.0";
+const GENERATED_ANDROID_BUILD_GRADLE = join(repoRoot, "app/build.gradle");
+// Bubblewrap signs Gradle's release bundle into a separate file at the repo root. The
+// generated app/build.gradle has no release signingConfig, so everything Gradle leaves under
+// app/build/outputs is unsigned by definition.
+const SIGNED_BUNDLE = join(repoRoot, "app-release-bundle.aab");
+const GRADLE_BUNDLE_OUTPUTS = join(repoRoot, "app/build/outputs");
 
 const results = [];
 
@@ -41,6 +47,7 @@ function run(command, args) {
   return {
     ok: result.status === 0,
     output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+    spawned: !result.error,
   };
 }
 
@@ -154,9 +161,67 @@ function findAabFiles(root) {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
+function jarsignerCandidates() {
+  const executable = process.platform === "win32" ? "jarsigner.exe" : "jarsigner";
+
+  return [
+    process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", executable) : null,
+    process.platform === "win32"
+      ? `C:\\Program Files\\Android\\Android Studio1\\jbr\\bin\\${executable}`
+      : null,
+    process.platform === "win32"
+      ? `C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\${executable}`
+      : null,
+  ];
+}
+
+// JAVA_HOME can point at a JRE, which ships no jarsigner, so probe it like every other
+// candidate instead of trusting it and reporting a signed bundle as unsigned.
+function findJarsigner() {
+  const executable = process.platform === "win32" ? "jarsigner.exe" : "jarsigner";
+
+  return firstExistingPath(jarsignerCandidates()) ?? executable;
+}
+
+function verifyAabSignature(aabPath) {
+  const jarsigner = findJarsigner();
+  const result = run(jarsigner, ["-verify", "-certs", aabPath]);
+
+  if (!result.spawned) {
+    return { available: false, output: `could not run ${jarsigner}`, signed: false };
+  }
+
+  return {
+    available: true,
+    output: result.output,
+    signed: result.ok && !/jar is unsigned/i.test(result.output),
+  };
+}
+
+function inspectSignedBundle() {
+  if (!existsSync(SIGNED_BUNDLE)) {
+    return { available: true, exists: false, output: "", signed: false };
+  }
+
+  return { ...verifyAabSignature(SIGNED_BUNDLE), exists: true };
+}
+
+function readGeneratedCompileSdkVersion() {
+  if (!existsSync(GENERATED_ANDROID_BUILD_GRADLE)) {
+    return null;
+  }
+
+  const buildGradle = readFileSync(GENERATED_ANDROID_BUILD_GRADLE, "utf8");
+  const match = buildGradle.match(/compileSdkVersion\s+(\d+)/);
+
+  return match ? match[1] : null;
+}
+
 const twaManifest = readJson("apps/android/twa-manifest.json");
 const webManifest = readJson("apps/web/public/manifest.webmanifest");
 const assetLinks = readJson("apps/web/public/.well-known/assetlinks.json");
+const gradleAabFiles = findAabFiles(GRADLE_BUNDLE_OUTPUTS);
+const signedBundle = inspectSignedBundle();
 
 if (twaManifest.packageId) {
   ok("TWA package id", twaManifest.packageId);
@@ -224,9 +289,15 @@ if (validFingerprints.length > 0) {
   );
 }
 
-const signingKeyPath = join(androidRoot, twaManifest.signingKey?.path ?? "");
+// Bubblewrap runs from the repo root and hands signingKey.path to jarsigner verbatim, so
+// resolve it the same way rather than against apps/android.
+const signingKeyPath = twaManifest.signingKey?.path
+  ? resolve(repoRoot, twaManifest.signingKey.path)
+  : null;
 
-if (existsSync(signingKeyPath)) {
+if (!signingKeyPath) {
+  fail("Release keystore", "apps/android/twa-manifest.json is missing signingKey.path.");
+} else if (existsSync(signingKeyPath)) {
   ok("Release keystore", signingKeyPath);
 } else {
   fail("Release keystore", `Missing ${signingKeyPath}.`);
@@ -278,8 +349,57 @@ if (androidSdk?.sdkManager) {
   );
 }
 
+if (
+  androidSdk?.sdkRoot &&
+  existsSync(join(androidSdk.sdkRoot, "build-tools", REQUIRED_BUILD_TOOLS_VERSION))
+) {
+  ok("Android Build Tools", REQUIRED_BUILD_TOOLS_VERSION);
+} else {
+  fail(
+    "Android Build Tools",
+    `Install build-tools;${REQUIRED_BUILD_TOOLS_VERSION} and accept the Android SDK license before running twa:build.`,
+  );
+}
+
+const compileSdkVersion = readGeneratedCompileSdkVersion();
+
+if (!compileSdkVersion) {
+  warn(
+    "Android platform",
+    "Generated app/build.gradle is missing; run twa:update before the final build.",
+  );
+} else if (
+  androidSdk?.sdkRoot &&
+  existsSync(join(androidSdk.sdkRoot, "platforms", `android-${compileSdkVersion}`))
+) {
+  ok("Android platform", `android-${compileSdkVersion}`);
+} else {
+  fail(
+    "Android platform",
+    `Install platforms;android-${compileSdkVersion} before running twa:build.`,
+  );
+}
+
+const hasSigningEnv =
+  process.env.BUBBLEWRAP_KEYSTORE_PASSWORD &&
+  process.env.BUBBLEWRAP_KEY_PASSWORD;
+
+if (hasSigningEnv) {
+  ok("Bubblewrap signing env", "Key store and key passwords are set.");
+} else if (signedBundle.signed) {
+  warn(
+    "Bubblewrap signing env",
+    "Not set; a signed release bundle is already present, but rebuilds with twa:build will prompt or fail noninteractively.",
+  );
+} else {
+  fail(
+    "Bubblewrap signing env",
+    "Set BUBBLEWRAP_KEYSTORE_PASSWORD and BUBBLEWRAP_KEY_PASSWORD before running twa:build noninteractively.",
+  );
+}
+
 const generatedProjectFiles = ["build.gradle", "settings.gradle", "app"].map(
-  (name) => join(androidRoot, name),
+  (name) => join(repoRoot, name),
 );
 
 if (generatedProjectFiles.some((path) => existsSync(path))) {
@@ -291,12 +411,25 @@ if (generatedProjectFiles.some((path) => existsSync(path))) {
   );
 }
 
-const aabFiles = findAabFiles(androidRoot);
-
-if (aabFiles.length > 0) {
-  ok("Signed AAB", aabFiles.join(", "));
+if (signedBundle.signed) {
+  ok("Signed AAB", SIGNED_BUNDLE);
+} else if (signedBundle.exists && !signedBundle.available) {
+  warn(
+    "Signed AAB",
+    `${SIGNED_BUNDLE} exists but its signature could not be checked (${signedBundle.output}); point JAVA_HOME at a full JDK and run twa:verify-aab.`,
+  );
+} else if (signedBundle.exists) {
+  fail(
+    "Signed AAB",
+    `${SIGNED_BUNDLE} is not signed. Rebuild with twa:build before submission.`,
+  );
+} else if (gradleAabFiles.length > 0) {
+  fail(
+    "Signed AAB",
+    `Found the unsigned Gradle bundle only: ${gradleAabFiles.join(", ")}. Run twa:build to produce ${SIGNED_BUNDLE}.`,
+  );
 } else {
-  fail("Signed AAB", "No .aab found under apps/android.");
+  fail("Signed AAB", `No bundle at ${SIGNED_BUNDLE}; run twa:build.`);
 }
 
 for (const result of results) {

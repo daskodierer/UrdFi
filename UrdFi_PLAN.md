@@ -141,15 +141,18 @@ learned category rules.
   - exclude API keys from JSON/CSV exports and backups by default
 - Add focused unit tests for receipt parsing, split math, proportional fees, discounts, rounding, and text import before building Cover on top of it.
 
-Current state: mostly done. `/transactions/scan` supports up to five images,
+Current state: done for v1. `/transactions/scan` supports up to five images,
 Gemini OCR with a local user key, model validation, structured JSON import,
 share-text import/export, manual item edits, custom items, receipt tags, split
 math, warnings, expense creation, and optional Cover creation. Receipt scans and
-images are persisted in encrypted IndexedDB stores. Current gaps: scan/image
-archive writes are not atomic with transaction/Cover creation, transactions do
-not store a durable `receiptScanId`, `ReceiptScan` does not store a
-`transactionId`, receipt items/assignments are nested in the saved scan result
-rather than separate IndexedDB stores, and category confirmation is optional.
+images are persisted in encrypted IndexedDB stores. Receipt expense creation now
+writes the scan archive, images, linked transaction, optional Cover, and Cover
+participants in one IndexedDB transaction. Transactions store `receiptScanId`,
+and saved `ReceiptScan` records store `transactionId`. Receipt items and split
+assignments intentionally stay nested in the versioned scan result for v1,
+because the app restores and audits a whole receipt as one document; separate
+stores can wait until there is a real need for cross-receipt item queries,
+partial item editing outside the scan result, or per-assignment indexing.
 
 ### Phase 3 — Cover (the core novelty)
 - Global contacts (People) CRUD + ad-hoc names
@@ -238,9 +241,18 @@ allowance, pace context, and charts for daily spending.
 - Signed AAB
 
 Current state: in progress. `apps/android` contains the Bubblewrap manifest,
-preflight/build/validate scripts, signing notes, and Digital Asset Links sync.
-Generated Android project files and signed AAB outputs are intentionally not
-tracked.
+preflight/build/validate scripts, signing notes, Digital Asset Links sync, and
+a hosted Digital Asset Links validator. Generated Android project files are
+created at the repo root and intentionally not tracked. The hosted asset-links
+file has been validated against the TWA package id and release certificate
+fingerprint. Android SDK Platform 36 and Build Tools 34.0.0 are installed on the
+workstation and the generated project targets package id `app.urdfi.twa`. No
+release bundle is currently built: `twa:build-unsigned` writes the unsigned
+Gradle bundle to `app/build/outputs/bundle/release/app-release.aab`, and
+`twa:build` writes the signed one to `app-release-bundle.aab` at the repo root.
+Remaining work: build a signed release AAB with the release keystore
+credentials, then add the Play App Signing certificate to the hosted asset-links
+file after the first upload. Release bundles remain intentionally untracked.
 
 ### Phase 12 — Polish & tests
 - Unit tests for: cover math, budget remaining, FX conversion, recurring generation
@@ -348,16 +360,26 @@ When saved into UrdFi:
 - exclude the payer's own share from "owed back to me"
 - store the detailed share text in notes for auditability
 
-Current persistence note: receipt scans and images are archived, and the
-detailed share text is saved into transaction notes. A follow-up should add a
-durable scan-to-transaction link and make receipt archive, transaction, and
-Cover creation one consistent save operation.
+Current persistence note: receipt scans and images are archived, linked to the
+created transaction with durable `receiptScanId` / `transactionId` fields, and
+saved atomically with the transaction and optional Cover records. The detailed
+share text is saved into transaction notes. Receipt items and split assignments
+remain nested in the versioned scan result for v1.
 
 ### Fallback iframe contract
 
 If the HTML app is hosted at `apps/web/public/ocr/index.html`, `/tools/ocr` may iframe it. The iframe must communicate through `postMessage`; the parent should avoid scraping iframe DOM/localStorage except as a last-resort debug tool.
 
 The current prototype loads Tailwind, Lucide, Google Fonts, and the AI model over the network. For the fallback iframe, either vendor those static assets into the app or clearly mark the OCR tool as online-only. Camera and clipboard permissions should be granted explicitly by the parent iframe attributes.
+
+Readiness handshake (posted once on load). A frame refused by `frame-ancestors` still fires `load` and a `HEAD` probe still returns 200, so the absence of this message is the parent's only signal that the panel is blank because framing was blocked:
+
+```js
+window.parent.postMessage({
+  type: "urdfi:ocr-bridge-ready",
+  version: 1
+}, "*");
+```
 
 Preferred message:
 
@@ -366,7 +388,7 @@ window.parent.postMessage({
   type: "urdfi:receipt-scan-result",
   version: 1,
   payload: receiptScanResult
-}, window.location.origin);
+}, "*");
 ```
 
 Text fallback message:
@@ -376,10 +398,12 @@ window.parent.postMessage({
   type: "urdfi:share-details-text",
   version: 1,
   text: copiedDetailedBillText
-}, window.location.origin);
+}, "*");
 ```
 
-The parent must validate `event.origin`, validate the payload shape, then offer "Create transaction" and "Create Cover" actions.
+All bridge messages use `targetOrigin: "*"`, because the iframe is sandboxed without `allow-same-origin` and therefore posts from an opaque origin — `"*"` is the only value a sender in that state can legally use. That does not leak: `/ocr/*` is framable by its own origin only (see `apps/web/public/_headers`), so nothing else can be the parent.
+
+Correspondingly the parent must **not** authenticate by `event.origin` — it arrives as `"null"`. It compares `event.source === iframeRef.current.contentWindow` instead, then requires `version === 1` and validates the payload shape, then offers "Create transaction" and "Create Cover" actions.
 
 ### Share-details text import
 
@@ -422,13 +446,9 @@ Completed milestones:
 
 Next milestones:
 
-1. Make receipt save atomic and add durable `receiptScanId` / `transactionId`
-   linking.
-2. Decide whether receipt items and split assignments should stay nested or move
-   to separate IndexedDB stores.
-3. Finish Android release packaging: validate Digital Asset Links against the
-   hosted site, generate the Android project, and produce a signed AAB.
-4. Run the full verification set before submission:
+1. Finish Android release packaging: provide Bubblewrap signing password
+   environment variables and produce a signed AAB.
+2. Run the full verification set before submission:
 
 ```bash
 bun run lint

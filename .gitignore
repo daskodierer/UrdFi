@@ -14,8 +14,10 @@ test-results
 
 # Root-level Bubblewrap/Android output
 /app/
+/build/
 /build.gradle
 /gradle.properties
+/.gradle/
 /gradle/
 /gradlew
 /gradlew.bat
@@ -23,6 +25,14 @@ test-results
 /settings.gradle
 /store_icon.png
 /bubblewrap-cli-*.tgz
+/local.properties
+/twa-manifest.json
+
+# Release artifacts and signing material (Bubblewrap writes these to the repo root)
+*.aab
+*.apk
+*.keystore
+*.jks
 
 # local env
 .env

@@ -1,0 +1,6 @@
+[test]
+# `e2e/*.spec.ts` is a Playwright suite, not a bun:test one — importing it under
+# bun throws "Playwright Test did not expect test() to be called here". Scoping
+# the test root to lib/ makes a bare `bun test` behave like the package script
+# (`bun test lib`); the e2e suite runs through `bun run test:e2e`.
+root = "lib"

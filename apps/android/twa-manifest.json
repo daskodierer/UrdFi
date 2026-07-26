@@ -23,7 +23,7 @@
   "shortcuts": [],
   "signingKey": {
     "alias": "urdfi",
-    "path": "./signing/urdfi-release.keystore"
+    "path": "./apps/android/signing/urdfi-release.keystore"
   },
   "splashScreenFadeOutDuration": 300,
   "startUrl": "/",

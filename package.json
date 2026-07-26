@@ -18,9 +18,13 @@
     "format": "bun run --filter @urdfi/web format",
     "twa:preflight": "bun apps/android/scripts/preflight.mjs",
     "twa:sync-assetlinks": "bun apps/android/scripts/sync-assetlinks.mjs",
+    "twa:validate-assetlinks": "bun apps/android/scripts/validate-assetlinks.mjs",
+    "twa:verify-aab": "bun apps/android/scripts/verify-aab.mjs",
     "twa:init": "bun apps/android/scripts/twa.mjs init --manifest https://urdfi.pages.dev/manifest.webmanifest",
-    "twa:build": "bun apps/android/scripts/twa.mjs build",
-    "twa:validate": "bun apps/android/scripts/twa.mjs validate --url https://urdfi.pages.dev/manifest.webmanifest"
+    "twa:update": "bun apps/android/scripts/twa.mjs update --skipVersionUpgrade --manifest apps/android/twa-manifest.json",
+    "twa:build": "bun apps/android/scripts/twa.mjs build --manifest apps/android/twa-manifest.json",
+    "twa:build-unsigned": "bun apps/android/scripts/twa.mjs build --skipSigning --manifest apps/android/twa-manifest.json",
+    "twa:validate": "bun apps/android/scripts/twa.mjs validate --url https://urdfi.pages.dev/"
   },
   "workspaces": [
     "apps/*"
