@@ -185,11 +185,20 @@ function AppLockControls() {
   useEffect(() => {
     let active = true;
 
-    void isWebAuthnUnlockSupported().then((supported) => {
-      if (active) {
-        setBiometricSupported(supported);
-      }
-    });
+    // The probe swallows its own failures and resolves false, but keep the
+    // catch: an unhandled rejection here would silently leave the toggle stuck
+    // on its initial value with no way to tell why.
+    void isWebAuthnUnlockSupported()
+      .then((supported) => {
+        if (active) {
+          setBiometricSupported(supported);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setBiometricSupported(false);
+        }
+      });
 
     return () => {
       active = false;

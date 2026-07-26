@@ -168,8 +168,21 @@
         status.textContent = message;
       }
 
+      // The host sandboxes this frame without allow-same-origin, so its origin
+      // is the opaque string "null" and postMessage(message, "null") throws
+      // SyntaxError. "*" is the only usable targetOrigin here: /ocr/* is
+      // framable by its own origin only (frame-ancestors 'self'), and the host
+      // identifies this frame by window reference rather than by origin.
       function postToParent(message) {
-        window.parent.postMessage(message, window.location.origin);
+        try {
+          window.parent.postMessage(message, "*");
+
+          return true;
+        } catch {
+          setStatus("Could not reach UrdFi. Open this tool from /tools/ocr.");
+
+          return false;
+        }
       }
 
       function isReceiptScanResult(value) {
@@ -199,12 +212,15 @@
           return;
         }
 
-        postToParent({
+        const sent = postToParent({
           payload,
           type: "urdfi:receipt-scan-result",
           version: 1,
         });
-        setStatus("Receipt sent to UrdFi.");
+
+        if (sent) {
+          setStatus("Receipt sent to UrdFi.");
+        }
       });
 
       document.getElementById("send-text").addEventListener("click", () => {
@@ -215,13 +231,21 @@
           return;
         }
 
-        postToParent({
+        const sent = postToParent({
           text,
           type: "urdfi:share-details-text",
           version: 1,
         });
-        setStatus("Share text sent to UrdFi.");
+
+        if (sent) {
+          setStatus("Share text sent to UrdFi.");
+        }
       });
+
+      // Announce the bridge so /tools/ocr can tell a working frame from one the
+      // browser refused to render: a blocked frame still fires load, and the
+      // host's HEAD probe still returns 200.
+      postToParent({ type: "urdfi:ocr-bridge-ready", version: 1 });
     </script>
   </body>
 </html>

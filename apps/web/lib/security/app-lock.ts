@@ -227,7 +227,10 @@ export async function isWebAuthnUnlockSupported() {
   }
 
   try {
-    return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    // `return await`, not a bare `return`: the probe rejects on WebViews and
+    // under a `publickey-credentials-get` permissions policy, and an adopted
+    // promise would settle after the try block and escape this handler.
+    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
   } catch {
     return false;
   }

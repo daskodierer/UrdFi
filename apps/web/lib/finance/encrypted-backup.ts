@@ -16,6 +16,14 @@ import {
 
 const SALT_BYTES = 16;
 
+// PBKDF2 work-factor bounds for an untrusted file. The floor is the lowest count
+// this app has ever written (the pre-600k app-lock default), so backups from
+// older installs still import while a downgraded `1` is rejected. The ceiling
+// leaves room for future raises of the app-lock floor without letting a crafted
+// file pin a core inside deriveKey, which has no timeout and cannot be cancelled.
+const MIN_BACKUP_KDF_ITERATIONS = 210000;
+const MAX_BACKUP_KDF_ITERATIONS = APP_LOCK_KDF_ITERATIONS * 10;
+
 export const ENCRYPTED_BACKUP_APP = "urdfi-encrypted";
 export const ENCRYPTED_BACKUP_FORMAT = `${BACKUP_APP}-backup-json-v1`;
 
@@ -153,16 +161,29 @@ export function parseEncryptedBackup(text: string): ParseEncryptedBackupResult {
 
   const kdfObject = kdf as Record<string, unknown>;
   const payloadObject = payload as Record<string, unknown>;
+  const iterations = kdfObject.iterations;
 
   if (
     kdfObject.name !== "PBKDF2" ||
     kdfObject.hash !== "SHA-256" ||
-    typeof kdfObject.iterations !== "number" ||
+    typeof iterations !== "number" ||
     typeof kdfObject.salt !== "string" ||
     typeof payloadObject.ciphertext !== "string" ||
     typeof payloadObject.iv !== "string"
   ) {
     return { error: "Encrypted backup key data is malformed.", ok: false };
+  }
+
+  // The count is fed straight to PBKDF2, so bound it here at the file boundary.
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < MIN_BACKUP_KDF_ITERATIONS ||
+    iterations > MAX_BACKUP_KDF_ITERATIONS
+  ) {
+    return {
+      error: "Encrypted backup uses an unsupported key-derivation work factor.",
+      ok: false,
+    };
   }
 
   return {
@@ -171,24 +192,61 @@ export function parseEncryptedBackup(text: string): ParseEncryptedBackupResult {
   };
 }
 
+// Base64 decoding (atob) reports a corrupted payload as InvalidCharacterError,
+// and AES-GCM reports a failed authentication tag as OperationError. DOMException
+// is not guaranteed to subclass Error everywhere, so the name is read structurally.
+function errorName(error: unknown) {
+  if (typeof error === "object" && error !== null && "name" in error) {
+    const name = (error as { name: unknown }).name;
+
+    return typeof name === "string" ? name : "";
+  }
+
+  return "";
+}
+
 export async function decryptEncryptedBackup(input: {
   encryptedBackup: UrdfiEncryptedBackup;
   passphrase: string;
 }): Promise<ParseBackupResult> {
   const passphrase = normalizePassphrase(input.passphrase);
+  const { kdf, payload } = input.encryptedBackup.encryption;
+  let key: CryptoKey;
 
   try {
-    const key = await deriveAppLockKey(
-      passphrase,
-      input.encryptedBackup.encryption.kdf,
-    );
-    const plaintext = await decryptText(
-      input.encryptedBackup.encryption.payload,
-      key,
-    );
-
-    return parseBackup(plaintext);
-  } catch {
-    return { error: "Backup passphrase did not match.", ok: false };
+    key = await deriveAppLockKey(passphrase, kdf);
+  } catch (error) {
+    // Nothing here depends on the passphrase being right: either the stored salt
+    // is not decodable or WebCrypto is missing (an insecure context).
+    return {
+      error:
+        errorName(error) === "InvalidCharacterError"
+          ? "Encrypted backup key data is malformed."
+          : "This browser cannot decrypt backups. Open UrdFi over HTTPS and try again.",
+      ok: false,
+    };
   }
+
+  let plaintext: string;
+
+  try {
+    plaintext = await decryptText(payload, key);
+  } catch (error) {
+    // Only an authentication-tag failure is evidence about the passphrase, and
+    // even that cannot be told apart from an altered ciphertext. A damaged file
+    // must not send the user back to retype a passphrase that was right.
+    if (errorName(error) !== "OperationError") {
+      return {
+        error: "Encrypted backup payload is damaged and cannot be read.",
+        ok: false,
+      };
+    }
+
+    return {
+      error: "Backup passphrase did not match, or the file was altered.",
+      ok: false,
+    };
+  }
+
+  return parseBackup(plaintext);
 }

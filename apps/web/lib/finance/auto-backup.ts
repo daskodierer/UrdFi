@@ -95,8 +95,21 @@ export async function writeAutoBackupFile(input: {
   });
   const writable = await fileHandle.createWritable();
 
-  await writable.write(input.contents);
-  await writable.close();
+  // The stream holds an exclusive lock on the file entry until it is closed or
+  // aborted, so a failed write has to abort — otherwise every later auto-backup
+  // (2.5s debounce after each edit) fails at createWritable().
+  try {
+    await writable.write(input.contents);
+    await writable.close();
+  } catch (error) {
+    try {
+      await writable.abort();
+    } catch {
+      // Already errored or closed; the original failure is the one to report.
+    }
+
+    throw error;
+  }
 
   return AUTO_BACKUP_FILE_NAME;
 }

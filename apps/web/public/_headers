@@ -2,8 +2,8 @@
 # per-request CSP nonces, so script-src/style-src keep 'unsafe-inline' (the
 # inline hydration bootstrap has no nonce). The high-value locks are
 # frame-ancestors (clickjacking), connect-src (egress limited to the FX + Gemini
-# hosts), object-src, and base-uri. Validate on a preview deploy; add hosts here
-# if a custom OCR app at /ocr needs them.
+# hosts), object-src, and base-uri. Validate on a preview deploy; a custom OCR
+# app at /ocr takes its hosts from the /ocr/* rule below, not from this one.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.frankfurter.dev https://generativelanguage.googleapis.com; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   X-Frame-Options: DENY
@@ -11,6 +11,25 @@
   Referrer-Policy: no-referrer
   Permissions-Policy: geolocation=(), microphone=(), payment=()
   Cross-Origin-Opener-Policy: same-origin
+
+# /ocr/* is the only framable path: /tools/ocr embeds the bridge at
+# /ocr/index.html, and CSP3 'none' refuses every ancestor, same-origin included.
+# The rule above has to be detached first (a rule's `!` lines run before its
+# sets): a header set twice is comma-joined, and a comma-joined CSP is enforced
+# as two policies, so 'none' would still win. Detaching makes the policy below a
+# hand-synced copy of the one above - deliberately NOT an identical one. It
+# differs in exactly two directives: frame-ancestors 'self' (the point of this
+# rule) and connect-src 'none', because the bridge fetches nothing at all - it
+# only postMessages its parent - so inheriting the FX and Gemini hosts handed the
+# one framable page egress it never uses. Re-sync the other directives by hand
+# when /* changes; widen connect-src here only for hosts a custom OCR app dropped
+# at public/ocr/index.html actually calls. Browsers that honor frame-ancestors
+# ignore X-Frame-Options; SAMEORIGIN covers the rest.
+/ocr/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
 
 /sw.js
   Cache-Control: no-cache
